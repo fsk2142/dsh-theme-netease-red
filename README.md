@@ -28,7 +28,7 @@
 https://github.com/fsk2142/dsh-theme-netease-red/releases/latest/download/dsh-theme-netease-red.tgz
 ```
 
-（若尚未触发 Release，也可直接选择本地打包好的 `dsh-theme-netease-red-0.1.3.tgz` 安装。）安装后重启 DSH Desktop 生效。
+（若尚未触发 Release，也可直接选择本地打包好的 `dsh-theme-netease-red-0.1.5.tgz` 安装。）安装后重启 DSH Desktop 生效。
 
 ### 方式二：DSH Web（CLI / 浏览器模式）
 直接从 GitHub 仓库安装（仓库已提交预构建 `lib/`，无需编译）：

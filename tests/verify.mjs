@@ -1,5 +1,5 @@
 /**
- * 自动化验收测试（v0.1.3 船板风 Token 消耗分析 + 自动模型上下文推断 + 底栏内联胶囊）：
+ * 自动化验收测试（v0.1.5 船板风 Token 消耗分析 + 自动模型上下文推断 + 底栏内联胶囊）：
  */
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
@@ -11,7 +11,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.3');
+assert.equal(pkg.version, '0.1.5');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 
@@ -50,11 +50,22 @@ const mockWebCtx = {
 			seq: 5,
 			header: { id: 'sess-live-1', title: '实机测试', createdAt: now - 120000 },
 			snapshotEvents: () => [{
+				type: 'user/message',
+				time: now - 53000,
+				data: { text: '测试实时遥测' }
+			}, {
+				type: 'assistant/delta',
+				time: now - 46000
+			}, {
+				type: 'request/context',
+				time: now - 31000,
+				data: { contextWindow: 1000000, totalTokens: 54000 }
+			}, {
 				type: 'assistant/message',
 				time: now - 30000,
 				data: {
 					message: { source: { provider: 'deepseek', model: 'DeepSeek-V4.1-Flash' } },
-					usage: { inputTokens: 10000, cacheReadTokens: 80000, cacheWriteTokens: 500, outputTokens: 2500 }
+					usage: { inputTokens: 10000, cacheReadTokens: 80000, cacheWriteTokens: 500, outputTokens: 2500, reasoningTokens: 1125 }
 				}
 			}]
 		}]
@@ -119,6 +130,11 @@ assert.equal(res2.status, 200);
 assert.equal(openCalls, 1);
 assert.equal(res1.json.daily182.length, 182, '应返回近 26 周（182 天）贡献网格数据');
 assert.equal(res1.json.slices.length, 2);
+const liveTel = res1.json.sessionsById['sess-live-1'].telemetry;
+assert.ok(liveTel && liveTel.streamTokPerSec > 0, '应计算出实时流式生成速度');
+assert.ok(liveTel.ttftMs === 7000, '应精确计算出 TTFT 7000ms');
+assert.equal(liveTel.reasoningPercent, 45, '思考链比例应为 45%');
+assert.equal(liveTel.contentPercent, 55, '正文/工具比例应为 55%');
 assert.equal(res1.json.sessionsById['sess-live-1'].contextLimit, 1000000, 'DeepSeek-V4.1-Flash 应自动推断 1M 上下文');
 assert.equal(res1.json.meta.mainSessionCount, 1);
 assert.equal(res1.json.meta.subagentSessionCount, 1);
@@ -185,4 +201,4 @@ const dockTree = JSON.stringify(registeredSlots.get('conversation.composer.dock'
 assert.ok(dockTree.includes('ncm-capsule-pill'));
 assert.ok(dockTree.includes('9%'), '90.5k / 1M 应自动计算为 9%');
 
-console.log('ALL v0.1.3 CHUANBAN-PARITY & AUTO-CONTEXT CHECKS PASSED! client.js bytes:', clientCode.length);
+console.log('ALL v0.1.5 CHUANBAN-PARITY & AUTO-CONTEXT CHECKS PASSED! client.js bytes:', clientCode.length);

@@ -1,5 +1,5 @@
 /**
- * dsh-theme-netease-red — 宿主侧插件（DSH 0.2.2-rc.1+ 原生适配 · 船板风 Token 消耗分析 v0.1.3）
+ * dsh-theme-netease-red — 宿主侧插件（DSH 0.2.2-rc.1+ 原生适配 · 船板风 Token 消耗分析 v0.1.5）
  *
  * - 活跃会话：`ctx.sessions.list()` + `session.snapshotEvents()`（按 `session.seq` 增量缓存）
  * - 历史会话：`ctx.sessionPersistence.list()` + `open(id, 'read') -> handle.read() -> handle.close()`（按 `revision` 增量缓存）
@@ -9,7 +9,7 @@
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.3';
+const PLUGIN_VERSION = '0.1.5';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
@@ -30,7 +30,7 @@ function nonNeg(value) {
 export function inferContextWindow(modelName) {
 	const m = String(modelName || '').toLowerCase();
 	if (!m || m === 'unknown') return 128000;
-	if (/1m|1000k|gemini|v4\.1|flash|deepseek-v4/.test(m)) return 1000000;
+	if (/1m|1000k|1048576|gemini|v4|flash|deepseek-v4/.test(m)) return 1000000;
 	if (/kimi-k[23]|256k/.test(m)) return 256000;
 	if (/claude|sonnet|opus|haiku|gpt-5|gpt-4\.1|o3|o4|200k/.test(m)) return 200000;
 	if (/64k|deepseek-r1-distill/.test(m)) return 64000;
@@ -94,23 +94,135 @@ function resolveModelAndProvider(ev, fallbackModel) {
 	return { model, provider };
 }
 
+function extractContextWindowFromEvent(ev) {
+	const d = ev && ev.data;
+	if (!d || typeof d !== 'object') return 0;
+	const candidates = [
+		d.contextWindow,
+		d.contextLength,
+		d.maxContextTokens,
+		d.maxInputTokens,
+		d.window,
+		d.limit,
+		d.capacity,
+		d.context && d.context.contextWindow,
+		d.context && d.context.limit,
+		d.modelInfo && d.modelInfo.contextWindow,
+		d.usage && d.usage.contextWindow
+	];
+	for (const v of candidates) {
+		const n = Number(v);
+		if (Number.isFinite(n) && n >= 4096 && n <= 10000000) return Math.round(n);
+	}
+	return 0;
+}
+
+function estimateReasoningRatio(ev, outputTokens, reasoningTokens) {
+	if (reasoningTokens > 0 && outputTokens > 0) {
+		const r = Math.max(0, Math.min(100, Math.round((reasoningTokens / outputTokens) * 100)));
+		return { reasoningPct: r, contentPct: 100 - r, hasBreakdown: true };
+	}
+	const msg = ev && ev.data && ev.data.message;
+	const blocks = msg && Array.isArray(msg.content) ? msg.content : null;
+	if (blocks && blocks.length > 0) {
+		let thinkLen = 0;
+		let bodyLen = 0;
+		for (const b of blocks) {
+			if (!b || typeof b !== 'object') continue;
+			const bt = String(b.type || '').toLowerCase();
+			if (bt === 'thinking' || bt === 'reasoning' || bt === 'thought') {
+				thinkLen += String(b.thinking || b.text || b.content || '').length;
+			} else if (bt === 'text' || bt === 'output_text') {
+				bodyLen += String(b.text || b.content || '').length;
+			} else if (bt === 'tool_use' || bt === 'tool_call' || bt === 'function_call') {
+				bodyLen += JSON.stringify(b.input || b.arguments || '').length + 40;
+			}
+		}
+		if (thinkLen + bodyLen > 0) {
+			const r = Math.max(0, Math.min(100, Math.round((thinkLen / (thinkLen + bodyLen)) * 100)));
+			return { reasoningPct: r, contentPct: 100 - r, hasBreakdown: true };
+		}
+	}
+	return { reasoningPct: 0, contentPct: 100, hasBreakdown: false };
+}
+
 function collectSessionSamples(sessionMeta, events) {
 	const samples = [];
 	let latestModel = sessionMeta.model || '';
 	let lastContextInput = 0;
+	let lastContextWindow = 0;
 	let lastEventTime = 0;
 
 	if (!Array.isArray(events)) {
-		return { samples: [], lastContextInput: 0, lastEventTime: 0, latestModel: latestModel || 'unknown' };
+		return {
+			samples: [],
+			lastContextInput: 0,
+			lastContextWindow: 0,
+			lastEventTime: 0,
+			latestModel: latestModel || 'unknown',
+			telemetry: null
+		};
 	}
+
+	// 追踪轮次（按 user/message 或 data.turn 划分）与实时耗时
+	let userTurnCount = 0;
+	let currentTurnStartTs = 0;
+	let currentTurnFirstTokTs = 0;
+	let currentTurnEndTs = 0;
+	let currentTurnSteps = 0;
+	let currentTurnUncached = 0;
+	let currentTurnCacheRead = 0;
+	let currentTurnCacheWrite = 0;
+	let currentTurnOutput = 0;
+	let currentTurnReasoning = 0;
+	let currentTurnExplicitTotalMs = 0;
+	let currentTurnExplicitTtftMs = 0;
+	let currentTurnExplicitStreamMs = 0;
+	let prevTurnEndContext = 0;
+	let lastAssistantEv = null;
+
+	const resetTurn = (ts) => {
+		if (lastContextInput > 0) prevTurnEndContext = lastContextInput;
+		userTurnCount += 1;
+		currentTurnStartTs = ts;
+		currentTurnFirstTokTs = 0;
+		currentTurnEndTs = ts;
+		currentTurnSteps = 0;
+		currentTurnUncached = 0;
+		currentTurnCacheRead = 0;
+		currentTurnCacheWrite = 0;
+		currentTurnOutput = 0;
+		currentTurnReasoning = 0;
+		currentTurnExplicitTotalMs = 0;
+		currentTurnExplicitTtftMs = 0;
+		currentTurnExplicitStreamMs = 0;
+	};
 
 	for (const ev of events) {
 		if (!ev || typeof ev !== 'object') continue;
+		const rawTime = typeof ev.time === 'string' ? Date.parse(ev.time) : Number(ev.time);
+		const evTime = Number.isFinite(rawTime) && rawTime > 0 ? rawTime : 0;
+
+		const cw = extractContextWindowFromEvent(ev);
+		if (cw > 0) lastContextWindow = cw;
+
+		if (ev.type === 'request/context' && ev.data && typeof ev.data === 'object') {
+			const used = nonNeg(ev.data.totalTokens || ev.data.usedTokens || ev.data.inputTokens || ev.data.tokens);
+			if (used > 0) lastContextInput = used;
+		}
 		if (ev.type === 'session/config' || ev.type === 'session/created' || ev.type === 'model/selected') {
 			const m = ev.data && (ev.data.model || ev.data.modelId);
 			if (typeof m === 'string' && m.trim()) latestModel = m.trim();
 		}
+		if (ev.type === 'user/message') {
+			resetTurn(evTime || Date.now());
+			continue;
+		}
+		if ((ev.type === 'assistant/delta' || ev.type === 'assistant/thinking' || ev.type === 'llm/first-token') && currentTurnFirstTokTs === 0 && evTime > 0) {
+			currentTurnFirstTokTs = evTime;
+		}
 		if (ev.type !== 'assistant/message') continue;
+
 		const usage = ev.data && ev.data.usage;
 		if (typeof usage !== 'object' || usage === null) continue;
 
@@ -124,8 +236,8 @@ function collectSessionSamples(sessionMeta, events) {
 		const { model, provider } = resolveModelAndProvider(ev, latestModel);
 		if (model !== 'unknown') latestModel = model;
 
-		const rawTime = typeof ev.time === 'string' ? Date.parse(ev.time) : Number(ev.time);
-		const time = Number.isFinite(rawTime) && rawTime > 0 ? rawTime : (sessionMeta.createdAt || Date.now());
+		const time = evTime || sessionMeta.createdAt || Date.now();
+		if (userTurnCount === 0) resetTurn(time);
 
 		samples.push({
 			sessionId: sessionMeta.id,
@@ -142,17 +254,79 @@ function collectSessionSamples(sessionMeta, events) {
 			reasoning
 		});
 
+		currentTurnSteps += 1;
+		currentTurnUncached += cacheMiss;
+		currentTurnCacheRead += cacheRead;
+		currentTurnCacheWrite += cacheWrite;
+		currentTurnOutput += output;
+		currentTurnReasoning += reasoning;
+		if (time > currentTurnEndTs) currentTurnEndTs = time;
+		lastAssistantEv = ev;
+
+		const timing = (ev.data && ev.data.timing) || ev.data || {};
+		const durMs = nonNeg(timing.durationMs || timing.elapsedMs || timing.totalMs || usage.durationMs);
+		const ttftMs = nonNeg(timing.ttftMs || timing.firstTokenMs || timing.timeToFirstTokenMs);
+		const streamMs = nonNeg(timing.streamMs || timing.generationMs);
+		if (durMs > 0) currentTurnExplicitTotalMs += durMs;
+		if (ttftMs > 0 && currentTurnExplicitTtftMs === 0) currentTurnExplicitTtftMs = ttftMs;
+		if (streamMs > 0) currentTurnExplicitStreamMs += streamMs;
+
 		if (time >= lastEventTime) {
 			lastEventTime = time;
 			lastContextInput = cacheMiss + cacheRead + cacheWrite;
 		}
 	}
 
+	// 计算当前轮次的船板风实时遥测指标
+	let telemetry = null;
+	if (samples.length > 0) {
+		const wallTotalMs = currentTurnEndTs > currentTurnStartTs ? (currentTurnEndTs - currentTurnStartTs) : 0;
+		const totalMs = currentTurnExplicitTotalMs > 0 ? currentTurnExplicitTotalMs : wallTotalMs;
+		let ttftMs = currentTurnExplicitTtftMs;
+		if (ttftMs === 0 && currentTurnFirstTokTs > currentTurnStartTs && currentTurnStartTs > 0) {
+			ttftMs = currentTurnFirstTokTs - currentTurnStartTs;
+		}
+		let streamMs = currentTurnExplicitStreamMs;
+		if (streamMs === 0 && totalMs > 0) {
+			streamMs = ttftMs > 0 && totalMs > ttftMs ? (totalMs - ttftMs) : totalMs;
+		}
+		const e2eTokPerSec = totalMs >= 50 && currentTurnOutput > 0
+			? Math.round((currentTurnOutput / (totalMs / 1000)) * 10) / 10
+			: 0;
+		const streamTokPerSec = streamMs >= 50 && currentTurnOutput > 0
+			? Math.round((currentTurnOutput / (streamMs / 1000)) * 10) / 10
+			: e2eTokPerSec;
+
+		const turnInput = currentTurnUncached + currentTurnCacheRead + currentTurnCacheWrite;
+		const turnCacheHitPercent = turnInput > 0 ? Math.round((currentTurnCacheRead / turnInput) * 1000) / 10 : 0;
+		const turnNetDelta = Math.max(0, lastContextInput - prevTurnEndContext) || (currentTurnUncached + currentTurnOutput);
+		const ratio = estimateReasoningRatio(lastAssistantEv, currentTurnOutput, currentTurnReasoning);
+
+		telemetry = {
+			turnIndex: Math.max(1, userTurnCount),
+			turnSteps: currentTurnSteps,
+			totalTurns: Math.max(1, userTurnCount),
+			totalCalls: samples.length,
+			totalMs: Math.round(totalMs),
+			ttftMs: Math.round(ttftMs),
+			streamMs: Math.round(streamMs),
+			streamTokPerSec,
+			e2eTokPerSec,
+			turnNetDelta,
+			turnCacheHitPercent,
+			reasoningPercent: ratio.reasoningPct,
+			contentPercent: ratio.contentPct,
+			hasReasoningBreakdown: ratio.hasBreakdown
+		};
+	}
+
 	return {
 		samples,
 		lastContextInput,
+		lastContextWindow,
 		lastEventTime,
-		latestModel: latestModel || 'unknown'
+		latestModel: latestModel || 'unknown',
+		telemetry
 	};
 }
 
@@ -276,7 +450,8 @@ function aggregate(now, allSamples, sessionSummaries, titleMap, totalScannedSess
 		const row = sessionMap.get(sum.id);
 		if (row) {
 			row.contextTokens = sum.lastContextInput;
-			row.contextLimit = inferContextWindow(row.model);
+			row.contextLimit = sum.lastContextWindow || inferContextWindow(row.model);
+			row.telemetry = sum.telemetry || null;
 		}
 	}
 
@@ -298,7 +473,7 @@ function aggregate(now, allSamples, sessionSummaries, titleMap, totalScannedSess
 
 	const sessionsList = [...sessionMap.values()].map((s) => ({
 		...s,
-		cacheHitPercent: s.inputTokens > 0 ? Math.round((s.cacheRead / s.inputTokens) * 100) : 0
+		cacheHitPercent: s.inputTokens > 0 ? Math.round((s.cacheRead / s.inputTokens) * 1000) / 10 : 0
 	}));
 
 	const topSessions = [...sessionsList]
@@ -316,7 +491,8 @@ function aggregate(now, allSamples, sessionSummaries, titleMap, totalScannedSess
 			inputTokens: s.inputTokens,
 			outputTokens: s.outputTokens,
 			cacheHitPercent: s.cacheHitPercent,
-			requests: s.requests
+			requests: s.requests,
+			telemetry: s.telemetry || null
 		};
 	}
 
@@ -341,12 +517,13 @@ function aggregate(now, allSamples, sessionSummaries, titleMap, totalScannedSess
 				title: (agg && agg.title) || latest.title,
 				model,
 				contextTokens: latest.lastContextInput,
-				contextLimit: inferContextWindow(model),
+				contextLimit: latest.lastContextWindow || inferContextWindow(model),
 				totalTokens: agg ? agg.totalTokens : 0,
 				inputTokens: agg ? agg.inputTokens : 0,
 				outputTokens: agg ? agg.outputTokens : 0,
 				cacheHitPercent: agg ? agg.cacheHitPercent : 0,
 				requests: agg ? agg.requests : 0,
+				telemetry: (agg && agg.telemetry) || latest.telemetry || null,
 				lastEventTime: latest.lastEventTime
 			};
 		}
