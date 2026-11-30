@@ -1,5 +1,5 @@
 /*
- * dsh-theme-netease-red — 客户端船板风「Token 消耗分析」看板 + 底栏实时遥测胶囊 (v0.1.8 流式遥测修复版)
+ * dsh-theme-netease-red — 客户端船板风「Token 消耗分析」看板 + 底栏实时遥测胶囊 (v0.1.9 多步轮次计时修复版)
  *
  * 修复清单：
  * - 底栏胶囊改走轻量 `/netease-red/live`（按 sessionId 精确查询，不回退到旧会话，流式期间每 1.5s 实时刷新）
@@ -932,7 +932,7 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.8')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.9')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error

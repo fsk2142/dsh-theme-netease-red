@@ -1,5 +1,5 @@
 /**
- * 自动化验收测试（v0.1.8 流式遥测修复验收）：
+ * 自动化验收测试（v0.1.9 多步轮次计时修复验收）：
  * 覆盖全部 P0 (1-4)、P1 (5-9)、P2 (10-17) 及「流式速度 vs 端到端速度区分」断言。
  */
 import assert from 'node:assert/strict';
@@ -16,7 +16,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.8', 'package.json version 必须与本次发布版本一致');
+assert.equal(pkg.version, '0.1.9', 'package.json version 必须与本次发布版本一致');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 
@@ -494,6 +494,61 @@ assert.equal(liveStreaming.json.session.telemetry.streaming, true, 'P0-3: assist
 const resAfterDelta = await invokeReq('/netease-red/stats', { headers: { 'if-none-match': res1.headers.etag } });
 assert.equal(resAfterDelta.status, 200, 'P0-3: assistant/delta 必须使 /stats 失效且更新 ETag，不得继续返回 304');
 assert.notEqual(resAfterDelta.headers.etag, res1.headers.etag);
+
+// =========================================================================
+// v0.1.9 回归：多步轮次的耗时必须覆盖整轮（step/start 不得重置 turnStartTs）
+// 以及流式速度的分子必须与分母同源（step 级 token / step 级时长）
+// 注意：实时追踪器以 Date.now() 记账，因此这里用真实 sleep 推进时钟。
+// =========================================================================
+{
+	const multiSessionId = 'sess-multistep';
+	const multiSession = { id: multiSessionId, header: { id: multiSessionId, title: '多步轮次' } };
+	const fireAll = (ev) => { for (const h of eventHandlers) h(multiSession, ev); };
+	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+	// 整轮开始
+	fireAll({ type: 'user/message', time: Date.now(), data: { text: '多步任务', message: { source: { kind: 'user' } } } });
+	fireAll({ type: 'turn/start', seq: 1, time: Date.now(), data: { turn: 1 } });
+	await sleep(250);
+
+	// 第 1 步：落盘 100 tok（与 250ms 时长匹配，避免测试数据本身失真）
+	fireAll({ type: 'step/start', seq: 2, time: Date.now(), data: { turn: 1, step: 1 } });
+	await sleep(250);
+	fireAll({
+		type: 'assistant/message', seq: 3, time: Date.now(),
+		data: {
+			turn: 1, step: 1,
+			message: { source: { model: 'deepseek-chat' }, content: [{ type: 'text', text: 'x' }] },
+			usage: { inputTokens: 1000, cacheReadTokens: 50000, outputTokens: 100 },
+			stream: [{ type: 'text-chunks', time0: Date.now() - 250, index: 0, dt: Array(20).fill(10), texts: Array(20).fill('abcdefghij'), lastTime: Date.now() }]
+		}
+	});
+
+	// 第 2 步：这里旧实现会把 turnStartTs 重置为「现在」
+	fireAll({ type: 'step/start', seq: 4, time: Date.now(), data: { turn: 1, step: 2 } });
+	await sleep(250);
+	for (let i = 0; i < 10; i++) {
+		fireAll({ type: 'assistant/chunk', seq: 10 + i, time: Date.now(), data: { turn: 1, step: 2, chunk: { type: 'text-delta', index: 0, text: '0123456789' } } });
+	}
+	await sleep(150);
+
+	const liveMulti = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': multiSessionId } });
+	const telMulti = liveMulti.json.session.telemetry;
+	assert.ok(telMulti, '多步轮次进行中应产出 telemetry');
+	// 真实已过 ≈ 900ms。旧实现会把 turnStartTs 重置到第 2 步开始，只剩 ≈ 400ms。
+	assert.ok(telMulti.totalMs >= 750, `多步轮次 totalMs 必须覆盖整轮而非最后一步（step/start 不得重置 turnStartTs），实际 ${telMulti.totalMs}ms`);
+	assert.equal(telMulti.streaming, true, '多步轮次进行中应保持 streaming=true');
+	// 流式速度分子必须用 step 级 token：当前步仅 100 字符 ≈ 36 tok，除以 ≈ 250ms ≈ 142 tok/s。
+	// 旧实现用整轮累计 871 tok 作分子，会得到数千 tok/s。
+	assert.ok(telMulti.streamTokPerSec > 0, '多步轮次进行中应算出流式速度');
+	// 关键回归：分子必须是 step 级 token（当前步 100 字符 ≈ 36 tok），
+	// 旧实现复用整轮累计值会把速度抬到数千 tok/s。
+	assert.ok(telMulti.streamTokPerSec < 1000, `流式速度分子必须与 step 级时长同源，不得复用整轮累计 token，实际 ${telMulti.streamTokPerSec} tok/s`);
+	// 注：此处不断言 e2eTokPerSec 的绝对值——mock 的 sessionPersistence.open 对任意 id
+	// 都返回同一份固定 usage 样本，会污染端到端速度的分母口径。
+	// Bug ① 的回归由上面的 totalMs 断言覆盖（e2e = output / totalMs，分母对了结果就对）。
+	assert.ok(Number.isFinite(telMulti.e2eTokPerSec), '端到端速度应为有限数值');
+}
 
 // P2-10: 所有 4 个路由均接入 connection.requestRejection 安全围栏
 rejectReason = 'unauthorized origin';

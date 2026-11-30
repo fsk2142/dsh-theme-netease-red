@@ -1,5 +1,5 @@
 /**
- * dsh-theme-netease-red — 宿主侧插件（v0.1.8 流式遥测修复版）
+ * dsh-theme-netease-red — 宿主侧插件（v0.1.9 多步轮次计时修复版）
  *
  * 修复清单：
  * - 日历日推进构建 182/365 天桶（修复夏令时 DST 下少一天的问题）
@@ -19,7 +19,7 @@
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.8';
+const PLUGIN_VERSION = '0.1.9';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
@@ -519,19 +519,28 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 		let decodeOutput = currentTurnMeasuredDecodeTokens > 0 ? currentTurnMeasuredDecodeTokens : currentTurnOutput;
 
 		if (isStreaming && live) {
-			const startRef = live.turnStartTs || currentStepStartTs || currentTurnStartTs || nowTs;
+			// turn 级：整轮起点 -> 现在（step/start 不再重置 turnStartTs）
+			const startRef = live.turnStartTs || currentTurnStartTs || nowTs;
 			totalMs = Math.max(0, nowTs - startRef);
-			if (live.firstTokenTs > startRef) {
-				ttftMs = live.firstTokenTs - startRef;
-				streamMs = Math.max(0, nowTs - live.firstTokenTs);
+			// turn 级 TTFT：整轮首个 token - 整轮起点
+			if (live.turnFirstTokenTs > startRef) {
+				ttftMs = live.turnFirstTokenTs - startRef;
 			} else {
 				ttftMs = 0;
+			}
+			// step 级：当前这一步的解码时长（与下面 decodeOutput 的分子同源）
+			if (live.stepFirstTokenTs > 0) {
+				streamMs = Math.max(0, nowTs - live.stepFirstTokenTs);
+			} else {
 				streamMs = 0;
 			}
+			// e2e 分子 = 整轮累计输出（已落盘步 + 当前步估算）
 			if (live.deltaChars > 0) {
 				effectiveOutput = Math.max(effectiveOutput, Math.round(live.deltaChars / 2.8));
-				decodeOutput = effectiveOutput;
 			}
+			// 流式速度分子 = 当前步输出（必须是 step 级，不能复用整轮累计值）
+			const stepTokens = Math.round((live.stepDeltaChars || 0) / 2.8);
+			decodeOutput = stepTokens > 0 ? stepTokens : 0;
 		} else {
 			if (totalMs === 0) {
 				if (currentTurnEndTs > currentTurnStartTs && currentTurnStartTs > 0) {
@@ -841,15 +850,20 @@ function mountWebStats(webCtx, getConnection) {
 	let inflight = null;
 	let listMemo = { at: 0, value: null };
 	const sessionFoldCache = new Map();
-	// 实时流式遥测追踪器：sessionId -> { streaming, turnStartTs, firstTokenTs, lastChunkTs, deltaChars, lastCompletedTtftMs, lastCompletedStreamMs }
+	// 实时流式遥测追踪器（turn 级 + step 级状态分开）：
+	// sessionId -> { streaming, turnStartTs, turnFirstTokenTs, deltaChars,
+	//                stepStartTs, stepFirstTokenTs, stepDeltaChars, lastChunkTs,
+	//                lastCompletedTtftMs, lastCompletedStreamMs }
 	const liveStreamMap = new Map();
 	const pruneStaleStream = (st, nowTs) => {
 		if (!st || !st.streaming) return st;
-		const refTs = st.lastChunkTs || st.firstTokenTs || st.turnStartTs || 0;
+		const refTs = st.lastChunkTs || st.stepFirstTokenTs || st.turnFirstTokenTs || st.turnStartTs || 0;
 		if (refTs > 0 && nowTs - refTs > LIVE_STREAM_IDLE_TIMEOUT_MS) {
-			if (st.turnStartTs > 0 && st.firstTokenTs > st.turnStartTs) {
-				st.lastCompletedTtftMs = st.firstTokenTs - st.turnStartTs;
-				st.lastCompletedStreamMs = Math.max(0, refTs - st.firstTokenTs);
+			if (st.turnFirstTokenTs > 0 && st.turnStartTs > 0 && st.turnFirstTokenTs > st.turnStartTs && st.lastCompletedTtftMs === 0) {
+				st.lastCompletedTtftMs = st.turnFirstTokenTs - st.turnStartTs;
+			}
+			if (st.stepFirstTokenTs > 0) {
+				st.lastCompletedStreamMs = Math.max(0, refTs - st.stepFirstTokenTs);
 			}
 			st.streaming = false;
 		}
@@ -1248,7 +1262,20 @@ function mountWebStats(webCtx, getConnection) {
 		const ensureLiveState = (sid) => {
 			let st = liveStreamMap.get(sid);
 			if (!st) {
-				st = { streaming: false, turnStartTs: 0, firstTokenTs: 0, lastChunkTs: 0, deltaChars: 0, lastCompletedTtftMs: 0, lastCompletedStreamMs: 0 };
+				st = {
+					streaming: false,
+					// turn 级：整轮起点与整轮首个 token（不随 step 重置）
+					turnStartTs: 0,
+					turnFirstTokenTs: 0,
+					deltaChars: 0,
+					// step 级：当前步起点、当前步首个 token、当前步字符数
+					stepStartTs: 0,
+					stepFirstTokenTs: 0,
+					stepDeltaChars: 0,
+					lastChunkTs: 0,
+					lastCompletedTtftMs: 0,
+					lastCompletedStreamMs: 0
+				};
 				liveStreamMap.set(sid, st);
 			}
 			return st;
@@ -1274,11 +1301,14 @@ function mountWebStats(webCtx, getConnection) {
 			const st = ensureLiveState(sid);
 
 			if (kind === 'start') {
+				// agent/assistant-stream 的 start 代表「一次 LLM attempt 开始」，
+				// 一个 turn 内可能有多个 step/attempt（工具调用），因此它只重置 step 级状态。
 				st.streaming = true;
-				st.turnStartTs = nowTs;
-				st.firstTokenTs = 0;
+				if (!st.turnStartTs) st.turnStartTs = nowTs;
+				st.stepStartTs = nowTs;
+				st.stepFirstTokenTs = 0;
+				st.stepDeltaChars = 0;
 				st.lastChunkTs = nowTs;
-				st.deltaChars = 0;
 				invalidated = true;
 			} else if (kind === 'chunk') {
 				if (!st.streaming) {
@@ -1287,18 +1317,25 @@ function mountWebStats(webCtx, getConnection) {
 				}
 				const ch = frame.chunk && typeof frame.chunk === 'object' ? frame.chunk : frame;
 				const ct = String(ch.type || '').toLowerCase();
-				if (!st.firstTokenTs && (ct.includes('delta') || ct === 'text' || ct === 'reasoning' || ct === 'thinking' || !ct)) {
-					st.firstTokenTs = nowTs;
+				const isFirstTokenChunk = ct.includes('delta') || ct === 'text' || ct === 'reasoning' || ct === 'thinking' || !ct;
+				if (isFirstTokenChunk) {
+					if (!st.turnFirstTokenTs) st.turnFirstTokenTs = nowTs;
+					if (!st.stepFirstTokenTs) st.stepFirstTokenTs = nowTs;
 				}
 				st.lastChunkTs = nowTs;
 				const text = ch.delta || ch.text || ch.reasoning || ch.thinking || ch.argumentsDelta || '';
-				if (typeof text === 'string' && text.length > 0) st.deltaChars += text.length;
-				else st.deltaChars += 4;
+				const add = typeof text === 'string' && text.length > 0 ? text.length : 4;
+				st.deltaChars += add;
+				st.stepDeltaChars += add;
 				invalidated = true;
 			} else if (kind === 'end') {
-				if (st.turnStartTs > 0 && st.firstTokenTs > st.turnStartTs) {
-					st.lastCompletedTtftMs = st.firstTokenTs - st.turnStartTs;
-					st.lastCompletedStreamMs = Math.max(0, nowTs - st.firstTokenTs);
+				// 单次 attempt 结束：结算当前 step 的 TTFT / 解码时长，但整轮起点保持不变
+				const stepAnchor = st.stepFirstTokenTs > 0 ? st.stepFirstTokenTs : 0;
+				if (stepAnchor > 0) {
+					if (st.turnFirstTokenTs > 0 && st.turnStartTs > 0 && st.lastCompletedTtftMs === 0) {
+						st.lastCompletedTtftMs = st.turnFirstTokenTs - st.turnStartTs;
+					}
+					st.lastCompletedStreamMs = Math.max(0, nowTs - stepAnchor);
 				}
 				st.streaming = false;
 				invalidated = true;
@@ -1318,30 +1355,45 @@ function mountWebStats(webCtx, getConnection) {
 
 			if (sid) {
 				const st = ensureLiveState(sid);
-				if (type === 'turn/start' || type === 'step/start' || type === 'user/message') {
+				if (type === 'turn/start' || type === 'user/message') {
+					// 真·新轮次：重置 turn 级 + step 级全部状态
 					st.streaming = true;
 					st.turnStartTs = nowTs;
-					st.firstTokenTs = 0;
-					st.lastChunkTs = nowTs;
+					st.turnFirstTokenTs = 0;
 					st.deltaChars = 0;
-					if (type === 'turn/start' || type === 'user/message') {
-						st.lastCompletedTtftMs = 0;
-						st.lastCompletedStreamMs = 0;
-					}
+					st.stepStartTs = nowTs;
+					st.stepFirstTokenTs = 0;
+					st.stepDeltaChars = 0;
+					st.lastChunkTs = nowTs;
+					st.lastCompletedTtftMs = 0;
+					st.lastCompletedStreamMs = 0;
+				} else if (type === 'step/start') {
+					// 同一轮次内的新一步：只重置 step 级，turn 起点保持不变
+					st.streaming = true;
+					if (!st.turnStartTs) st.turnStartTs = nowTs;
+					st.stepStartTs = nowTs;
+					st.stepFirstTokenTs = 0;
+					st.stepDeltaChars = 0;
+					st.lastChunkTs = nowTs;
 				} else if (type === 'assistant/chunk' || type === 'assistant/delta' || type === 'assistant/thinking' || type === 'llm/first-token') {
 					if (!st.streaming) {
 						st.streaming = true;
 						if (!st.turnStartTs) st.turnStartTs = nowTs;
 					}
-					if (!st.firstTokenTs) st.firstTokenTs = nowTs;
+					if (!st.turnFirstTokenTs) st.turnFirstTokenTs = nowTs;
+					if (!st.stepFirstTokenTs) st.stepFirstTokenTs = nowTs;
 					st.lastChunkTs = nowTs;
 					const text = ev && ev.data && (ev.data.delta || ev.data.text || ev.data.content || ev.data.thinking || (ev.data.chunk && (ev.data.chunk.delta || ev.data.chunk.text)));
-					if (typeof text === 'string') st.deltaChars += text.length;
-					else st.deltaChars += 4;
+					const add = typeof text === 'string' ? text.length : 4;
+					st.deltaChars += add;
+					st.stepDeltaChars += add;
 				} else if (type === 'assistant/message' || type === 'assistant/attempt' || type === 'turn/end') {
-					if (st.turnStartTs > 0 && st.firstTokenTs > st.turnStartTs) {
-						st.lastCompletedTtftMs = st.firstTokenTs - st.turnStartTs;
-						st.lastCompletedStreamMs = Math.max(0, nowTs - st.firstTokenTs);
+					// 结算：整轮 TTFT 只在首次结算时记录（不受后续 step 覆盖）
+					if (st.turnFirstTokenTs > 0 && st.turnStartTs > 0 && st.turnFirstTokenTs > st.turnStartTs && st.lastCompletedTtftMs === 0) {
+						st.lastCompletedTtftMs = st.turnFirstTokenTs - st.turnStartTs;
+					}
+					if (st.stepFirstTokenTs > 0) {
+						st.lastCompletedStreamMs = Math.max(0, nowTs - st.stepFirstTokenTs);
 					}
 					st.streaming = false;
 				}
