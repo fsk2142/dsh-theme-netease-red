@@ -1,0 +1,8 @@
+# dsh-theme-netease-red 声明式补丁（兼容 DeepSeek Harness 0.2.2-rc.1+）
+# 挂载网易云音乐标准红主题 + 反重力船板风 Token 统计插件。
+# 启停：在 DSH「设置 → 插件」页面开关本插件，关闭后即可恢复官方原版界面。
+
+- insert:
+    - id: netease-red-theme
+      name: 'dsh-theme-netease-red'
+      config: {}
