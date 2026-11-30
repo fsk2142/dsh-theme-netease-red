@@ -1,5 +1,5 @@
 /**
- * 自动化验收测试（v0.1.7 全面修复验收）：
+ * 自动化验收测试（v0.1.8 流式遥测修复验收）：
  * 覆盖全部 P0 (1-4)、P1 (5-9)、P2 (10-17) 及「流式速度 vs 端到端速度区分」断言。
  */
 import assert from 'node:assert/strict';
@@ -16,7 +16,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.7', '未发版前 package.json version 必须保持 0.1.7');
+assert.equal(pkg.version, '0.1.8', 'package.json version 必须与本次发布版本一致');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 
@@ -54,6 +54,31 @@ for (let month = 1; month <= 12; month++) {
 }
 
 // =========================================================================
+// 闰年与跨年边界校验（2028-03-01 / 2027-01-01 / 2026-12-31）
+for (const edge of [
+	new Date(2028, 2, 1, 12, 0, 0, 0).getTime(),
+	new Date(2027, 0, 1, 0, 30, 0, 0).getTime(),
+	new Date(2026, 11, 31, 23, 30, 0, 0).getTime()
+]) {
+	assert.equal(hostMod.buildDaily182(edge).size, 182, '闰年/跨年边界 buildDaily182 必须为 182 天');
+	assert.equal(hostMod.buildDaily365(edge).size, 365, '闰年/跨年边界 buildDaily365 必须为 365 天');
+}
+
+// DSH v2 内嵌流解析单元测试（ev.data.stream: reasoning-chunks / text-chunks / chunk）
+{
+	const t0 = 1760000000000;
+	const st = hostMod.extractStreamTiming([
+		{ type: 'chunk', time: t0 + 1800, chunk: { type: 'block-start' } },
+		{ type: 'reasoning-chunks', time0: t0 + 2000, index: 0, dt: [500, 500, 1000], chunks: ['思考1', '思考2', '思考3', '思考4'] },
+		{ type: 'text-chunks', time0: t0 + 4500, index: 1, dt: [1000, 1500], chunks: ['正文内容A', '正文内容B', '正文内容C'] }
+	]);
+	assert.equal(st.blockStartTs, t0 + 1800, '应提取 block-start 时间戳');
+	assert.equal(st.firstTokenTs, t0 + 2000, '应提取首个 token 时间戳 time0');
+	assert.equal(st.lastChunkTs, t0 + 7000, '应按 time0 + sum(dt) 精确计算末分片时间');
+	assert.equal(st.streamSpanMs, 5000, '流式跨度应为 5000ms');
+	assert.ok(st.reasoningChars > 0 && st.contentChars > 0, '应统计思考链与正文字符长度');
+}
+
 // P1-6: extractContextWindowFromEvent 拒绝 limit/window/capacity 等通用名
 // =========================================================================
 assert.equal(hostMod.extractContextWindowFromEvent({ data: { limit: 50000 } }), 0, '通用字段 limit 不得被当成上下文窗口');
@@ -109,6 +134,7 @@ assert.equal(titleMap100.get('sess-bulk-100'), '真实标题-sess-bulk-100');
 const routes = new Map();
 const hostDisposers = [];
 const eventHandlers = [];
+const streamHandlers = [];
 let openCalls = 0;
 let rejectReason = null;
 const now = Date.now();
@@ -135,6 +161,69 @@ const liveSessions = [
 			data: {
 				message: { source: { provider: 'deepseek', model: 'DeepSeek-V4.1-Flash' } },
 				usage: { inputTokens: 10000, cacheReadTokens: 80000, cacheWriteTokens: 500, outputTokens: 2500, reasoningTokens: 1125 }
+			}
+		}]
+	},
+	// DSH v2 真实格式会话：turn/start -> step/start -> assistant/message（内嵌 stream，无顶层 assistant/delta）
+	{
+		id: 'sess-dsh-v2',
+		seq: 4,
+		header: { id: 'sess-dsh-v2', title: 'DSH v2 实机格式', createdAt: now - 60000 },
+		snapshotEvents: () => [{
+			type: 'turn/start',
+			time: now - 30000,
+			data: { turn: 2 }
+		}, {
+			type: 'step/start',
+			time: now - 29500,
+			data: { turn: 2, step: 1 }
+		}, {
+			type: 'user/message',
+			time: now - 29400,
+			data: { message: { source: { kind: 'user' } } }
+		}, {
+			type: 'assistant/message',
+			time: now - 10000,
+			data: {
+				turn: 2,
+				step: 1,
+				message: {
+					source: { provider: 'deepseek', model: 'DeepSeek-V4.1-Flash' },
+					content: [
+						{ type: 'reasoning', reasoning: '先分析一下问题的根因'.repeat(10) },
+						{ type: 'text', text: '最终给出的解决方案如下'.repeat(10) }
+					]
+				},
+				stream: [
+					{ type: 'reasoning-chunks', time0: now - 24500, index: 0, dt: [2000, 3000], chunks: ['a', 'b', 'c'] },
+					{ type: 'text-chunks', time0: now - 19000, index: 1, dt: [4000, 5000], chunks: ['d', 'e', 'f'] }
+				],
+				usage: { inputTokens: 8000, cacheReadTokens: 12000, cacheWriteTokens: 0, outputTokens: 2900 }
+			}
+		}]
+	},
+	// DSH v2 中断/失败尝试会话：仅有 assistant/attempt（含 stream，无 usage）
+	{
+		id: 'sess-attempt-only',
+		seq: 3,
+		header: { id: 'sess-attempt-only', title: '中断流测试', createdAt: now - 40000 },
+		snapshotEvents: () => [{
+			type: 'turn/start',
+			time: now - 12000,
+			data: { turn: 1 }
+		}, {
+			type: 'step/start',
+			time: now - 11000,
+			data: { turn: 1, step: 1 }
+		}, {
+			type: 'assistant/attempt',
+			time: now - 5000,
+			data: {
+				turn: 1,
+				step: 1,
+				stream: [
+					{ type: 'text-chunks', time0: now - 9000, index: 0, dt: [1500, 2500], texts: ['部分', '中断', '输出'] }
+				]
 			}
 		}]
 	},
@@ -172,7 +261,7 @@ const liveSessions = [
 const mockWebCtx = {
 	logger: { warn: () => {} },
 	get: () => null,
-	on: (evt, fn) => { if (evt === 'session/event') eventHandlers.push(fn); },
+	on: (evt, fn) => { if (evt === 'session/event') eventHandlers.push(fn); if (evt === 'agent/assistant-stream') streamHandlers.push(fn); },
 	effect: (fn) => {
 		const d = fn();
 		if (typeof d === 'function') hostDisposers.push(d);
@@ -322,7 +411,7 @@ assert.ok(sumDaily365 >= 1050000 && sumDaily365 < 2000000, '一年窗口应包�
 assert.equal(res1.json.sessionsById, undefined, 'P2-11: /stats 不再下发冗余 sessionsById');
 assert.equal(res1.json.topSessions, undefined, 'P2-12: /stats 不再下发客户端零引用的 topSessions');
 assert.equal(res1.json.today, undefined, 'P2-12: /stats 不再下发客户端零引用的 today');
-assert.equal(res1.json.meta.mainSessionCount, 3);
+assert.equal(res1.json.meta.mainSessionCount, 4);
 assert.equal(res1.json.meta.subagentSessionCount, 1);
 
 // ETag 304 校验
@@ -349,16 +438,56 @@ assert.equal(liveNoTtft.status, 200);
 assert.equal(liveNoTtft.json.session.telemetry.streamTokPerSec, 0, '无明确流式耗时数据时 streamTokPerSec 应为 0（显示 —），而非冒充端到端速度');
 assert.ok(liveNoTtft.json.session.telemetry.e2eTokPerSec > 0, '端到端速度仍应正常计算');
 
+// DSH v2 真实格式集成校验：无顶层 delta 时，从 ev.data.stream 精确算出 TTFT / 流式耗时 / 流式速度 / 思考链比例
+const liveV2 = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': 'sess-dsh-v2' } });
+assert.equal(liveV2.status, 200);
+const telV2 = liveV2.json.session.telemetry;
+assert.equal(telV2.turnIndex, 2, '应识别 turn/start 中的 turn=2');
+assert.equal(telV2.ttftMs, 5000, 'DSH v2 应从 step/start -> stream.time0 精确算出 TTFT=5000ms');
+assert.equal(telV2.streamMs, 14500, 'DSH v2 应从 stream.time0 -> settled time 精确算出 streamMs=14500ms');
+assert.ok(telV2.streamTokPerSec > telV2.e2eTokPerSec && telV2.streamTokPerSec > 0, 'DSH v2 流式速度应大于端到端速度且非零');
+assert.equal(telV2.hasReasoningBreakdown, true, '应从 reasoning/text 内容块算出思考链比例');
+assert.ok(telV2.reasoningPercent > 0 && telV2.contentPercent > 0, '思考链与正文比例均应大于 0');
+
+// 验证 DSH v2 assistant/attempt（无 usage）也能产出真实 telemetry
+const liveAttempt = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': 'sess-attempt-only' } });
+assert.equal(liveAttempt.status, 200);
+assert.ok(liveAttempt.json.session.telemetry !== null, 'assistant/attempt 场景下 telemetry 不得为 null');
+assert.equal(liveAttempt.json.session.telemetry.ttftMs, 2000, 'assistant/attempt 应精确算出 TTFT=2000ms');
+assert.equal(liveAttempt.json.session.telemetry.streamMs, 4000, 'assistant/attempt 应精确算出 streamMs=4000ms');
+
+// 验证 DSH v2 真实 agent/assistant-stream 签名：{ frame }（无顶层 sessionId，sessionId 位于 frame.attemptId 冒号前，用 frame.type）
+for (const sh of streamHandlers) {
+	sh({ frame: { type: 'start', attemptId: 'sess-brand-new:1', revision: 1, turn: 1, step: 1, time: now - 3000 } });
+	sh({ frame: { type: 'chunk', attemptId: 'sess-brand-new:1', revision: 1, turn: 1, step: 1, time: now - 2000, chunk: { type: 'text-delta', delta: '实时流式输出内容测试片段' } } });
+}
+const liveAgentStream = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': 'sess-brand-new' } });
+assert.equal(liveAgentStream.json.session.telemetry.streaming, true, 'DSH 真实 { frame } 签名下 agent/assistant-stream 应进入 streaming=true');
+assert.ok(liveAgentStream.json.session.telemetry.ttftMs >= 900, 'DSH 真实 { frame } 签名下应实时记录 TTFT');
+for (const sh of streamHandlers) {
+	sh({ frame: { type: 'end', attemptId: 'sess-brand-new:1', revision: 1, turn: 1, step: 1, time: now - 500 } });
+}
+
+// 断连/崩溃超时回收校验：超过 60s 无新分片且未收到 end/assistant/message，必须自动结束 streaming 防止 1.5s 死轮询
+for (const sh of streamHandlers) {
+	sh({ frame: { type: 'start', attemptId: 'sess-brand-new:stale', revision: 1, turn: 1, step: 1, time: now - 125000 } });
+	sh({ frame: { type: 'chunk', attemptId: 'sess-brand-new:stale', revision: 1, turn: 1, step: 1, time: now - 120000, chunk: { type: 'text-delta', delta: '断连前的最后一个分片' } } });
+}
+const liveStale = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': 'sess-brand-new' } });
+assert.equal(liveStale.json.session.telemetry, null, '僵尸流超时自动回收后，无已落盘样本的新会话应恢复等待状态');
+assert.equal(liveStale.json.session.hasUsage, false, '僵尸流回收后不应继续停留在 streaming=true 触发 1.5s 高频轮询');
+
 // P0-2: 新建会话尚未产生用量时，hasUsage 为 false，绝不串到 sess-live-1
 const liveNew = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': 'sess-brand-new' } });
 assert.equal(liveNew.status, 200);
 assert.equal(liveNew.json.session.id, 'sess-brand-new');
 assert.equal(liveNew.json.session.hasUsage, false, 'P0-2: 无 usage 的新会话 hasUsage 应为 false');
 
-// P0-3: assistant/delta 触发流式状态更新 + /stats ETag 变化
+// P0-3: 使用 DSH 真实双参签名 (session, event) + assistant/chunk 验证流式状态更新与 ETag 失效
+const realSessionObj = { id: 'sess-brand-new', header: { id: 'sess-brand-new' } };
 for (const h of eventHandlers) {
-	h({ sessionId: 'sess-brand-new', event: { type: 'user/message', data: { text: '你好' } } });
-	h({ sessionId: 'sess-brand-new', event: { type: 'assistant/delta', data: { delta: '这是一段流式生成的测试文本内容' } } });
+	h(realSessionObj, { type: 'turn/start', time: now - 2000, data: { turn: 1 } });
+	h(realSessionObj, { type: 'assistant/chunk', time: now - 1000, data: { chunk: { delta: '这是一段流式生成的测试文本内容' } } });
 }
 const liveStreaming = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': 'sess-brand-new' } });
 assert.equal(liveStreaming.json.session.telemetry.streaming, true, 'P0-3: assistant/delta 后应标记 streaming=true');

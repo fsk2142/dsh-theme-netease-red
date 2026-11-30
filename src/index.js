@@ -1,14 +1,17 @@
 /**
- * dsh-theme-netease-red — 宿主侧插件（v0.1.7 全面修复版）
+ * dsh-theme-netease-red — 宿主侧插件（v0.1.8 流式遥测修复版）
  *
  * 修复清单：
- * - 日历日推进构建 182 天桶（修复夏令时 DST 下少一天的问题）
+ * - 日历日推进构建 182/365 天桶（修复夏令时 DST 下少一天的问题）
  * - lastEventTime 对所有事件更新 + 轻量 `/netease-red/live` 实时流式端点（按 sessionId 精确查询，不串会话）
- * - 实时追踪 `assistant/delta` / `assistant/thinking` / `llm/first-token` 精确记录 TTFT 与流式耗时，严格区分流式速度与端到端速度
- * - slices 与 daily182 严格统一为近 182 天口径
+ * - 适配 DSH 真实流式事件 `assistant/chunk`（含 text-delta / reasoning-delta / tool-call-delta / usage / finish）
+ * - 适配 DSH 真实 `agent/assistant-stream` 帧（{ frame } 载荷，sessionId 位于 frame.attemptId 冒号前）
+ * - `session/event` 按 DSH 真实双参签名 (session, event) 订阅
+ * - extractStreamTiming 解析 assistant/message 与 assistant/attempt 内嵌的紧凑流记录（time0 + dt[] 增量）
+ * - 僵尸流超时回收：超过 60s 无新分片且未收到结算事件时自动结束 streaming
  * - extractContextWindowFromEvent 仅认明确字段（去除 limit/window/capacity 误匹配）
  * - isNewerVersion 完整支持 SemVer prerelease 比较
- * - readTitles 分批拉取全部会话标题（不截断前 60 条）
+ * - readAllTitles 分批拉取全部会话标题（不截断前 60 条）
  * - 所有路由（/stats /live /update-check /config）统一接入 connection.requestRejection 安全围栏
  * - 移除 /stats 响应中的冗余 sessionsById / topSessions / today，体积大幅瘦身
  * - readBody 超限时主动 destroy 请求防止悬挂连接
@@ -16,7 +19,7 @@
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.7';
+const PLUGIN_VERSION = '0.1.8';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
@@ -27,6 +30,7 @@ const CACHE_TTL_MS = 8000;
 const LIST_TTL_MS = 15000;
 const DISK_CONCURRENCY = 6;
 const TITLE_BATCH_SIZE = 60;
+const LIVE_STREAM_IDLE_TIMEOUT_MS = 60000;
 
 function nonNeg(value) {
 	const n = Number(value);
@@ -140,7 +144,101 @@ function resolveModelAndProvider(ev, fallbackModel) {
 	return { model, provider };
 }
 
-function estimateReasoningRatio(ev, outputTokens, reasoningTokens) {
+/**
+ * 解析 DSH v2 assistant/message 中嵌入的紧凑流记录（ev.data.stream: AssistantStreamRecord[]）
+ * 支持 text-chunks / reasoning-chunks / tool-call-chunks（含 time0 与 dt[]）以及 { type: 'chunk', time, chunk }
+ */
+export function extractStreamTiming(stream) {
+	let firstTokenTs = 0;
+	let blockStartTs = 0;
+	let lastChunkTs = 0;
+	let reasoningChars = 0;
+	let contentChars = 0;
+
+	if (!Array.isArray(stream) || stream.length === 0) {
+		return { firstTokenTs: 0, blockStartTs: 0, lastChunkTs: 0, streamSpanMs: 0, reasoningChars: 0, contentChars: 0 };
+	}
+
+	const touchFirst = (ts) => {
+		if (Number.isFinite(ts) && ts > 0 && (firstTokenTs === 0 || ts < firstTokenTs)) firstTokenTs = ts;
+	};
+	const touchBlock = (ts) => {
+		if (Number.isFinite(ts) && ts > 0 && (blockStartTs === 0 || ts < blockStartTs)) blockStartTs = ts;
+	};
+	const touchLast = (ts) => {
+		if (Number.isFinite(ts) && ts > lastChunkTs) lastChunkTs = ts;
+	};
+	const sumDeltaChars = (arr) => {
+		if (!Array.isArray(arr)) return 0;
+		let total = 0;
+		for (const item of arr) {
+			if (typeof item === 'string') total += item.length;
+			else if (item && typeof item === 'object') {
+				const s = item.text || item.delta || item.reasoning || item.thinking || item.argumentsDelta || item.arguments || '';
+				if (typeof s === 'string') total += s.length;
+			}
+		}
+		return total;
+	};
+
+	for (const rec of stream) {
+		if (!rec || typeof rec !== 'object') continue;
+		const rt = String(rec.type || '');
+		if (rt === 'text-chunks' || rt === 'reasoning-chunks' || rt === 'tool-call-chunks') {
+			const t0 = Number(rec.time0 ?? rec.time ?? rec.timestamp ?? 0);
+			let dtSum = 0;
+			if (Array.isArray(rec.dt)) {
+				for (const d of rec.dt) {
+					const n = Number(d);
+					if (Number.isFinite(n) && n > 0) dtSum += n;
+				}
+			}
+			const hasRealSpan = dtSum > 0 || (Array.isArray(rec.dt) && rec.dt.length > 0);
+			if (t0 > 0) {
+				// 避免单包直出 tool-call-chunks（无 dt）把结算瞬间误标为首 token
+				if (rt !== 'tool-call-chunks' || hasRealSpan || rec.name !== undefined) {
+					touchFirst(t0);
+				}
+				touchBlock(t0);
+				touchLast(t0 + dtSum);
+			}
+			const members = rec.chunks || rec.deltas || rec.texts || rec.values || rec.arguments || rec.items;
+			const chars = sumDeltaChars(members);
+			if (rt === 'reasoning-chunks') reasoningChars += chars;
+			else contentChars += chars;
+		} else if (rt === 'chunk' || rec.chunk) {
+			const ts = Number(rec.time ?? rec.ts ?? rec.timestamp ?? 0);
+			const ch = rec.chunk && typeof rec.chunk === 'object' ? rec.chunk : rec;
+			const ct = String(ch.type || '').toLowerCase();
+			if (ts > 0) {
+				touchLast(ts);
+				if (ct === 'block-start' || ct === 'block_start' || ct === 'content_block_start') {
+					touchBlock(ts);
+				} else if (
+					ct.includes('delta') ||
+					ct === 'text' ||
+					ct === 'reasoning' ||
+					ct === 'thinking' ||
+					ct === 'tool-call' ||
+					ct === 'tool_call'
+				) {
+					touchFirst(ts);
+				}
+			}
+			const textStr = ch.delta || ch.text || ch.reasoning || ch.thinking || ch.argumentsDelta || '';
+			if (typeof textStr === 'string' && textStr.length > 0) {
+				if (ct.includes('reason') || ct.includes('think')) reasoningChars += textStr.length;
+				else contentChars += textStr.length;
+			}
+		}
+	}
+
+	const anchor = firstTokenTs || blockStartTs;
+	const streamSpanMs = anchor > 0 && lastChunkTs > anchor ? (lastChunkTs - anchor) : 0;
+	return { firstTokenTs, blockStartTs, lastChunkTs, streamSpanMs, reasoningChars, contentChars };
+}
+
+function estimateReasoningRatio(ev, outputTokens, reasoningTokens, streamInfo) {
 	if (reasoningTokens > 0 && outputTokens > 0) {
 		const r = Math.max(0, Math.min(100, Math.round((reasoningTokens / outputTokens) * 100)));
 		return { reasoningPct: r, contentPct: 100 - r, hasBreakdown: true };
@@ -154,17 +252,23 @@ function estimateReasoningRatio(ev, outputTokens, reasoningTokens) {
 			if (!b || typeof b !== 'object') continue;
 			const bt = String(b.type || '').toLowerCase();
 			if (bt === 'thinking' || bt === 'reasoning' || bt === 'thought') {
-				thinkLen += String(b.thinking || b.text || b.content || '').length;
+				thinkLen += String(b.reasoning || b.thinking || b.text || b.content || '').length;
 			} else if (bt === 'text' || bt === 'output_text') {
 				bodyLen += String(b.text || b.content || '').length;
-			} else if (bt === 'tool_use' || bt === 'tool_call' || bt === 'function_call') {
-				bodyLen += JSON.stringify(b.input || b.arguments || '').length + 40;
+			} else if (bt === 'tool_use' || bt === 'tool_call' || bt === 'tool-call' || bt === 'function_call') {
+				const rawArgs = b.input ?? b.arguments ?? '';
+				bodyLen += (typeof rawArgs === 'string' ? rawArgs.length : JSON.stringify(rawArgs).length) + 40;
 			}
 		}
 		if (thinkLen + bodyLen > 0) {
 			const r = Math.max(0, Math.min(100, Math.round((thinkLen / (thinkLen + bodyLen)) * 100)));
 			return { reasoningPct: r, contentPct: 100 - r, hasBreakdown: true };
 		}
+	}
+	if (streamInfo && (streamInfo.reasoningChars + streamInfo.contentChars > 0)) {
+		const totalC = streamInfo.reasoningChars + streamInfo.contentChars;
+		const r = Math.max(0, Math.min(100, Math.round((streamInfo.reasoningChars / totalC) * 100)));
+		return { reasoningPct: r, contentPct: 100 - r, hasBreakdown: true };
 	}
 	return { reasoningPct: 0, contentPct: 100, hasBreakdown: false };
 }
@@ -187,9 +291,12 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 		};
 	}
 
+	let hasExplicitTurnEvents = false;
 	let userTurnCount = 0;
 	let currentTurnStartTs = 0;
+	let currentStepStartTs = 0;
 	let currentTurnFirstTokTs = 0;
+	let currentStepFirstTokTs = 0;
 	let currentTurnEndTs = 0;
 	let currentTurnSteps = 0;
 	let currentTurnUncached = 0;
@@ -200,14 +307,21 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 	let currentTurnExplicitTotalMs = 0;
 	let currentTurnExplicitTtftMs = 0;
 	let currentTurnExplicitStreamMs = 0;
+	let currentTurnMeasuredDecodeMs = 0;
+	let currentTurnMeasuredDecodeTokens = 0;
+	let currentTurnMeasuredLlmMs = 0;
 	let prevTurnEndContext = 0;
 	let lastAssistantEv = null;
+	let lastStreamInfo = null;
+	let hasAttemptTelemetry = false;
 
-	const resetTurn = (ts) => {
+	const resetTurn = (ts, explicitTurnNo) => {
 		if (lastContextInput > 0) prevTurnEndContext = lastContextInput;
-		userTurnCount += 1;
+		userTurnCount = Number.isFinite(explicitTurnNo) && explicitTurnNo > 0 ? explicitTurnNo : (userTurnCount + 1);
 		currentTurnStartTs = ts;
+		currentStepStartTs = 0;
 		currentTurnFirstTokTs = 0;
+		currentStepFirstTokTs = 0;
 		currentTurnEndTs = ts;
 		currentTurnSteps = 0;
 		currentTurnUncached = 0;
@@ -218,13 +332,16 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 		currentTurnExplicitTotalMs = 0;
 		currentTurnExplicitTtftMs = 0;
 		currentTurnExplicitStreamMs = 0;
+		currentTurnMeasuredDecodeMs = 0;
+		currentTurnMeasuredDecodeTokens = 0;
+		currentTurnMeasuredLlmMs = 0;
+		lastStreamInfo = null;
 	};
 
 	for (const ev of events) {
 		if (!ev || typeof ev !== 'object') continue;
 		const rawTime = typeof ev.time === 'string' ? Date.parse(ev.time) : Number(ev.time);
 		const evTime = Number.isFinite(rawTime) && rawTime > 0 ? rawTime : 0;
-		// 修复 P0-2：对所有事件更新 lastEventTime，避免新建会话被旧会话抢占
 		if (evTime > lastEventTime) lastEventTime = evTime;
 
 		const cw = extractContextWindowFromEvent(ev);
@@ -234,16 +351,72 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 			const used = nonNeg(ev.data.totalTokens || ev.data.usedTokens || ev.data.inputTokens || ev.data.tokens);
 			if (used > 0) lastContextInput = used;
 		}
-		if (ev.type === 'session/config' || ev.type === 'session/created' || ev.type === 'model/selected') {
+		if (ev.type === 'session/config' || ev.type === 'session/created' || ev.type === 'model/selected' || ev.type === 'model/selection') {
 			const m = ev.data && (ev.data.model || ev.data.modelId);
 			if (typeof m === 'string' && m.trim()) latestModel = m.trim();
 		}
-		if (ev.type === 'user/message') {
-			resetTurn(evTime || Date.now());
+		if (ev.type === 'turn/start') {
+			hasExplicitTurnEvents = true;
+			const tNo = ev.data && Number(ev.data.turn);
+			resetTurn(evTime || Date.now(), tNo);
 			continue;
 		}
-		if ((ev.type === 'assistant/delta' || ev.type === 'assistant/thinking' || ev.type === 'llm/first-token') && currentTurnFirstTokTs === 0 && evTime > 0) {
-			currentTurnFirstTokTs = evTime;
+		if (ev.type === 'step/start') {
+			hasExplicitTurnEvents = true;
+			if (userTurnCount === 0) resetTurn(evTime || Date.now());
+			if (evTime > 0) currentStepStartTs = evTime;
+			currentStepFirstTokTs = 0;
+			continue;
+		}
+		if (ev.type === 'user/message') {
+			// 若已有显式 turn/start，仅忽略 agent.inject() 合成消息；无 turn/start 时按 user/message 分轮
+			const srcKind = ev.data && ev.data.message && ev.data.message.source && ev.data.message.source.kind;
+			if (!hasExplicitTurnEvents || (srcKind === 'user' && currentTurnSteps > 0)) {
+				resetTurn(evTime || Date.now());
+			} else if (currentTurnStartTs === 0 && evTime > 0) {
+				currentTurnStartTs = evTime;
+			}
+			continue;
+		}
+		if (
+			(ev.type === 'assistant/chunk' || ev.type === 'assistant/delta' || ev.type === 'assistant/thinking' || ev.type === 'llm/first-token') &&
+			evTime > 0
+		) {
+			if (currentTurnFirstTokTs === 0) currentTurnFirstTokTs = evTime;
+			if (currentStepFirstTokTs === 0) currentStepFirstTokTs = evTime;
+			continue;
+		}
+		if (ev.type === 'turn/end') {
+			if (evTime > currentTurnEndTs) currentTurnEndTs = evTime;
+			continue;
+		}
+		if (ev.type === 'assistant/attempt') {
+			const time = evTime || sessionMeta.createdAt || Date.now();
+			if (userTurnCount === 0) resetTurn(time);
+			const stInfo = extractStreamTiming(ev.data && ev.data.stream);
+			if (stInfo.firstTokenTs > 0 || stInfo.blockStartTs > 0 || stInfo.reasoningChars > 0 || stInfo.contentChars > 0) {
+				lastStreamInfo = stInfo;
+				hasAttemptTelemetry = true;
+			}
+			const stepStart = currentStepStartTs || currentTurnStartTs || 0;
+			const firstTok = stInfo.firstTokenTs || currentStepFirstTokTs || stInfo.blockStartTs || 0;
+			const stepEnd = Math.max(time, stInfo.lastChunkTs || 0);
+			if (stepStart > 0 && firstTok > stepStart && currentTurnExplicitTtftMs === 0) {
+				currentTurnExplicitTtftMs = firstTok - stepStart;
+			}
+			if (stepStart > 0 && stepEnd > stepStart) {
+				currentTurnMeasuredLlmMs += (stepEnd - stepStart);
+			}
+			let stepDecode = (firstTok > 0 && stepEnd > firstTok) ? (stepEnd - firstTok) : (stInfo.streamSpanMs || 0);
+			if (stepDecode < 50 && stInfo.blockStartTs > 0 && stepEnd > stInfo.blockStartTs) {
+				stepDecode = stepEnd - stInfo.blockStartTs;
+			}
+			if (stepDecode >= 50) currentTurnMeasuredDecodeMs += stepDecode;
+			if (stepEnd > currentTurnEndTs) currentTurnEndTs = stepEnd;
+			currentTurnSteps += 1;
+			currentStepStartTs = 0;
+			currentStepFirstTokTs = 0;
+			continue;
 		}
 		if (ev.type !== 'assistant/message') continue;
 
@@ -287,31 +460,66 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 		if (time > currentTurnEndTs) currentTurnEndTs = time;
 		lastAssistantEv = ev;
 
+		// 1) 优先读取事件显式 timing
 		const timing = (ev.data && ev.data.timing) || ev.data || {};
 		const durMs = nonNeg(timing.durationMs || timing.elapsedMs || timing.totalMs || usage.durationMs);
-		const ttftMs = nonNeg(timing.ttftMs || timing.firstTokenMs || timing.timeToFirstTokenMs);
-		const streamMs = nonNeg(timing.streamMs || timing.generationMs);
+		const ttftMsEv = nonNeg(timing.ttftMs || timing.firstTokenMs || timing.timeToFirstTokenMs);
+		const streamMsEv = nonNeg(timing.streamMs || timing.generationMs || timing.decodeMs);
 		if (durMs > 0) currentTurnExplicitTotalMs += durMs;
-		if (ttftMs > 0 && currentTurnExplicitTtftMs === 0) currentTurnExplicitTtftMs = ttftMs;
-		if (streamMs > 0) currentTurnExplicitStreamMs += streamMs;
+		if (ttftMsEv > 0 && currentTurnExplicitTtftMs === 0) currentTurnExplicitTtftMs = ttftMsEv;
+		if (streamMsEv > 0) currentTurnExplicitStreamMs += streamMsEv;
 
+		// 2) 解析 DSH v2 内嵌紧凑流 ev.data.stream（AssistantStreamRecord[]）
+		const stInfo = extractStreamTiming(ev.data && ev.data.stream);
+		if (stInfo.firstTokenTs > 0 || stInfo.blockStartTs > 0 || stInfo.reasoningChars > 0 || stInfo.contentChars > 0) {
+			lastStreamInfo = stInfo;
+		}
+		const stepStart = currentStepStartTs || currentTurnStartTs || 0;
+		const firstTok = stInfo.firstTokenTs || currentStepFirstTokTs || stInfo.blockStartTs || 0;
+		const stepEnd = Math.max(time, stInfo.lastChunkTs || 0);
+
+		if (stepStart > 0 && firstTok > stepStart) {
+			const stepTtft = firstTok - stepStart;
+			if (currentTurnExplicitTtftMs === 0) currentTurnExplicitTtftMs = stepTtft;
+		}
+		if (stepStart > 0 && stepEnd > stepStart) {
+			currentTurnMeasuredLlmMs += (stepEnd - stepStart);
+		}
+		let stepDecode = 0;
+		if (firstTok > 0 && stepEnd > firstTok) {
+			stepDecode = stepEnd - firstTok;
+		} else if (stInfo.streamSpanMs > 0) {
+			stepDecode = stInfo.streamSpanMs;
+		}
+		// 若首 token 落点过于贴近结束时间（单包 tool-call 等场景），尝试回退到 blockStartTs，避免虚高
+		if (stepDecode < 50 && stInfo.blockStartTs > 0 && stepEnd > stInfo.blockStartTs) {
+			stepDecode = stepEnd - stInfo.blockStartTs;
+		}
+		if (stepDecode >= 50) {
+			currentTurnMeasuredDecodeMs += stepDecode;
+			currentTurnMeasuredDecodeTokens += output;
+		}
+
+		currentStepStartTs = 0;
+		currentStepFirstTokTs = 0;
 		lastContextInput = cacheMiss + cacheRead + cacheWrite;
 	}
 
-	// 融合实时流式追踪器（修复 P0-3 与流式/端到端速度相同的问题）
+	// 融合实时流式追踪器（agent/assistant-stream + session/event）
 	const live = liveStreamState || null;
 	const isStreaming = Boolean(live && live.streaming);
 	let telemetry = null;
 
-	if (samples.length > 0 || isStreaming) {
+	if (samples.length > 0 || isStreaming || hasAttemptTelemetry) {
 		const nowTs = Date.now();
 		let totalMs = currentTurnExplicitTotalMs;
 		let ttftMs = currentTurnExplicitTtftMs;
-		let streamMs = currentTurnExplicitStreamMs;
+		let streamMs = currentTurnExplicitStreamMs || currentTurnMeasuredDecodeMs;
 		let effectiveOutput = currentTurnOutput;
+		let decodeOutput = currentTurnMeasuredDecodeTokens > 0 ? currentTurnMeasuredDecodeTokens : currentTurnOutput;
 
 		if (isStreaming && live) {
-			const startRef = live.turnStartTs || currentTurnStartTs || nowTs;
+			const startRef = live.turnStartTs || currentStepStartTs || currentTurnStartTs || nowTs;
 			totalMs = Math.max(0, nowTs - startRef);
 			if (live.firstTokenTs > startRef) {
 				ttftMs = live.firstTokenTs - startRef;
@@ -320,15 +528,18 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 				ttftMs = 0;
 				streamMs = 0;
 			}
-			// 流式期间尚未落盘 usage 时，按字符数轻量估算已输出 token（约 2.8 字符/token）
 			if (live.deltaChars > 0) {
 				effectiveOutput = Math.max(effectiveOutput, Math.round(live.deltaChars / 2.8));
+				decodeOutput = effectiveOutput;
 			}
 		} else {
-			if (totalMs === 0 && currentTurnEndTs > currentTurnStartTs && currentTurnStartTs > 0) {
-				totalMs = currentTurnEndTs - currentTurnStartTs;
+			if (totalMs === 0) {
+				if (currentTurnEndTs > currentTurnStartTs && currentTurnStartTs > 0) {
+					totalMs = currentTurnEndTs - currentTurnStartTs;
+				} else if (currentTurnMeasuredLlmMs > 0) {
+					totalMs = currentTurnMeasuredLlmMs;
+				}
 			}
-			// 优先采用事件显式 TTFT，其次采用实时追踪器记录的真实 TTFT，再其次采用事件日志里的 firstTokenTs
 			if (ttftMs === 0 && live && live.lastCompletedTtftMs > 0) {
 				ttftMs = live.lastCompletedTtftMs;
 			}
@@ -346,16 +557,15 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 		const e2eTokPerSec = totalMs >= 50 && effectiveOutput > 0
 			? Math.round((effectiveOutput / (totalMs / 1000)) * 10) / 10
 			: 0;
-		// 仅当具备独立 streamMs（区别于 totalMs）时才计算独立流式速度，否则置 0 显示「—」，避免与端到端速度重复
-		const hasDistinctStream = streamMs >= 50 && (ttftMs > 0 || (totalMs > 0 && Math.abs(totalMs - streamMs) >= 50));
-		const streamTokPerSec = hasDistinctStream && effectiveOutput > 0
-			? Math.round((effectiveOutput / (streamMs / 1000)) * 10) / 10
+		const hasDistinctStream = streamMs >= 50 && (ttftMs > 0 || currentTurnMeasuredDecodeMs >= 50 || (totalMs > 0 && Math.abs(totalMs - streamMs) >= 50));
+		const streamTokPerSec = hasDistinctStream && decodeOutput > 0
+			? Math.round((decodeOutput / (streamMs / 1000)) * 10) / 10
 			: 0;
 
 		const turnInput = currentTurnUncached + currentTurnCacheRead + currentTurnCacheWrite;
 		const turnCacheHitPercent = turnInput > 0 ? Math.round((currentTurnCacheRead / turnInput) * 1000) / 10 : 0;
 		const turnNetDelta = Math.max(0, lastContextInput - prevTurnEndContext) || (currentTurnUncached + currentTurnOutput);
-		const ratio = estimateReasoningRatio(lastAssistantEv, currentTurnOutput, currentTurnReasoning);
+		const ratio = estimateReasoningRatio(lastAssistantEv, currentTurnOutput, currentTurnReasoning, lastStreamInfo);
 
 		telemetry = {
 			streaming: isStreaming,
@@ -631,8 +841,20 @@ function mountWebStats(webCtx, getConnection) {
 	let inflight = null;
 	let listMemo = { at: 0, value: null };
 	const sessionFoldCache = new Map();
-	// 实时流式遥测追踪器：sessionId -> { streaming, turnStartTs, firstTokenTs, deltaChars, lastCompletedTtftMs, lastCompletedStreamMs }
+	// 实时流式遥测追踪器：sessionId -> { streaming, turnStartTs, firstTokenTs, lastChunkTs, deltaChars, lastCompletedTtftMs, lastCompletedStreamMs }
 	const liveStreamMap = new Map();
+	const pruneStaleStream = (st, nowTs) => {
+		if (!st || !st.streaming) return st;
+		const refTs = st.lastChunkTs || st.firstTokenTs || st.turnStartTs || 0;
+		if (refTs > 0 && nowTs - refTs > LIVE_STREAM_IDLE_TIMEOUT_MS) {
+			if (st.turnStartTs > 0 && st.firstTokenTs > st.turnStartTs) {
+				st.lastCompletedTtftMs = st.firstTokenTs - st.turnStartTs;
+				st.lastCompletedStreamMs = Math.max(0, refTs - st.firstTokenTs);
+			}
+			st.streaming = false;
+		}
+		return st;
+	};
 
 	let updateCache = { at: 0, result: null };
 	let updateInflight = null;
@@ -927,7 +1149,7 @@ function mountWebStats(webCtx, getConnection) {
 			}
 		}
 
-		const st = liveStreamMap.get(sessionId) || null;
+		const st = pruneStaleStream(liveStreamMap.get(sessionId) || null, Date.now());
 		const meta = {
 			id: sessionId,
 			title: header.title || header.name || sessionId.slice(0, 12),
@@ -936,7 +1158,7 @@ function mountWebStats(webCtx, getConnection) {
 			isSubagent: Boolean(header.parentId || header.parentSession || header.parentSessionId || header.origin === 'subagent')
 		};
 		const res = collectSessionSamples(meta, events, st);
-		if (res.samples.length === 0 && !(st && st.streaming)) {
+		if (res.samples.length === 0 && !(st && st.streaming) && !res.telemetry) {
 			return {
 				enabled: true,
 				config,
@@ -965,7 +1187,7 @@ function mountWebStats(webCtx, getConnection) {
 			session: {
 				id: sessionId,
 				model: res.latestModel,
-				hasUsage: res.samples.length > 0 || Boolean(st && st.streaming),
+				hasUsage: res.samples.length > 0 || Boolean(st && st.streaming) || Boolean(res.telemetry),
 				contextTokens: res.lastContextInput,
 				contextLimit: res.lastContextWindow || inferContextWindow(res.latestModel),
 				cacheHitPercent: avgCache,
@@ -1006,6 +1228,7 @@ function mountWebStats(webCtx, getConnection) {
 				const json = JSON.stringify(payload);
 				let liveDeltaSig = 0;
 				for (const v of liveStreamMap.values()) {
+					pruneStaleStream(v, now);
 					if (v.streaming) liveDeltaSig += v.deltaChars + 1;
 				}
 				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${liveDeltaSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}"`;
@@ -1020,37 +1243,102 @@ function mountWebStats(webCtx, getConnection) {
 		return inflight;
 	};
 
-	// 修复 P0-3：完整监听流式事件，实时追踪 TTFT / streamMs / deltaChars 并触发失效
+	// 修复 P0-3 + 适配 DSH v2：同时订阅 agent/assistant-stream（实时流帧）与 session/event（持久事件）
 	if (typeof webCtx.on === 'function') {
-		webCtx.on('session/event', (payload) => {
-			const ev = (payload && payload.event) || payload;
+		const ensureLiveState = (sid) => {
+			let st = liveStreamMap.get(sid);
+			if (!st) {
+				st = { streaming: false, turnStartTs: 0, firstTokenTs: 0, lastChunkTs: 0, deltaChars: 0, lastCompletedTtftMs: 0, lastCompletedStreamMs: 0 };
+				liveStreamMap.set(sid, st);
+			}
+			return st;
+		};
+
+		// DSH v2 进程本地实时流：agent/assistant-stream（DSH 真实载荷 { frame }，sessionId 位于 frame.attemptId 冒号前）
+		webCtx.on('agent/assistant-stream', (payload) => {
+			if (!payload || typeof payload !== 'object') return;
+			const frame = (payload.frame && typeof payload.frame === 'object') ? payload.frame : payload;
+			const aid = String(frame.attemptId || payload.attemptId || '');
+			const sidFromAttempt = aid.includes(':') ? aid.slice(0, aid.lastIndexOf(':')) : '';
+			const sid = String(
+				payload.sessionId ||
+				(payload.session && (payload.session.id || (payload.session.header && payload.session.header.id))) ||
+				(payload.agent && payload.agent.session && payload.agent.session.id) ||
+				frame.sessionId ||
+				sidFromAttempt ||
+				''
+			);
+			if (!sid) return;
+			const kind = String(frame.type || frame.kind || payload.type || payload.kind || '').toLowerCase();
+			const nowTs = Number(frame.time || payload.time) || Date.now();
+			const st = ensureLiveState(sid);
+
+			if (kind === 'start') {
+				st.streaming = true;
+				st.turnStartTs = nowTs;
+				st.firstTokenTs = 0;
+				st.lastChunkTs = nowTs;
+				st.deltaChars = 0;
+				invalidated = true;
+			} else if (kind === 'chunk') {
+				if (!st.streaming) {
+					st.streaming = true;
+					if (!st.turnStartTs) st.turnStartTs = nowTs;
+				}
+				const ch = frame.chunk && typeof frame.chunk === 'object' ? frame.chunk : frame;
+				const ct = String(ch.type || '').toLowerCase();
+				if (!st.firstTokenTs && (ct.includes('delta') || ct === 'text' || ct === 'reasoning' || ct === 'thinking' || !ct)) {
+					st.firstTokenTs = nowTs;
+				}
+				st.lastChunkTs = nowTs;
+				const text = ch.delta || ch.text || ch.reasoning || ch.thinking || ch.argumentsDelta || '';
+				if (typeof text === 'string' && text.length > 0) st.deltaChars += text.length;
+				else st.deltaChars += 4;
+				invalidated = true;
+			} else if (kind === 'end') {
+				if (st.turnStartTs > 0 && st.firstTokenTs > st.turnStartTs) {
+					st.lastCompletedTtftMs = st.firstTokenTs - st.turnStartTs;
+					st.lastCompletedStreamMs = Math.max(0, nowTs - st.firstTokenTs);
+				}
+				st.streaming = false;
+				invalidated = true;
+			}
+		});
+
+		// DSH 真实双参签名：ctx.on('session/event', (session, event) => ...)
+		webCtx.on('session/event', (session, event) => {
+			const ev = event || (session && session.event) || session;
 			const type = ev && ev.type;
-			const sid = String((payload && (payload.sessionId || payload.id)) || (ev && (ev.sessionId || (ev.data && ev.data.sessionId))) || '');
+			const sid = String(
+				(session && (session.id || (session.header && session.header.id) || session.sessionId)) ||
+				(ev && (ev.sessionId || (ev.data && ev.data.sessionId))) ||
+				''
+			);
 			const nowTs = Date.now();
 
 			if (sid) {
-				let st = liveStreamMap.get(sid);
-				if (!st) {
-					st = { streaming: false, turnStartTs: 0, firstTokenTs: 0, deltaChars: 0, lastCompletedTtftMs: 0, lastCompletedStreamMs: 0 };
-					liveStreamMap.set(sid, st);
-				}
-				if (type === 'user/message') {
+				const st = ensureLiveState(sid);
+				if (type === 'turn/start' || type === 'step/start' || type === 'user/message') {
 					st.streaming = true;
 					st.turnStartTs = nowTs;
 					st.firstTokenTs = 0;
+					st.lastChunkTs = nowTs;
 					st.deltaChars = 0;
-					st.lastCompletedTtftMs = 0;
-					st.lastCompletedStreamMs = 0;
-				} else if (type === 'assistant/delta' || type === 'assistant/thinking' || type === 'llm/first-token') {
+					if (type === 'turn/start' || type === 'user/message') {
+						st.lastCompletedTtftMs = 0;
+						st.lastCompletedStreamMs = 0;
+					}
+				} else if (type === 'assistant/chunk' || type === 'assistant/delta' || type === 'assistant/thinking' || type === 'llm/first-token') {
 					if (!st.streaming) {
 						st.streaming = true;
 						if (!st.turnStartTs) st.turnStartTs = nowTs;
 					}
 					if (!st.firstTokenTs) st.firstTokenTs = nowTs;
-					const text = ev && ev.data && (ev.data.delta || ev.data.text || ev.data.content || ev.data.thinking);
+					st.lastChunkTs = nowTs;
+					const text = ev && ev.data && (ev.data.delta || ev.data.text || ev.data.content || ev.data.thinking || (ev.data.chunk && (ev.data.chunk.delta || ev.data.chunk.text)));
 					if (typeof text === 'string') st.deltaChars += text.length;
 					else st.deltaChars += 4;
-				} else if (type === 'assistant/message') {
+				} else if (type === 'assistant/message' || type === 'assistant/attempt' || type === 'turn/end') {
 					if (st.turnStartTs > 0 && st.firstTokenTs > st.turnStartTs) {
 						st.lastCompletedTtftMs = st.firstTokenTs - st.turnStartTs;
 						st.lastCompletedStreamMs = Math.max(0, nowTs - st.firstTokenTs);
@@ -1059,7 +1347,7 @@ function mountWebStats(webCtx, getConnection) {
 				}
 			}
 
-			if (!type || type === 'assistant/message' || type === 'assistant/delta' || type === 'assistant/thinking' || type === 'llm/first-token' || type === 'user/message' || type === 'session/created' || type === 'session/deleted') {
+			if (!type || type === 'assistant/message' || type === 'assistant/attempt' || type === 'assistant/chunk' || type === 'assistant/delta' || type === 'assistant/thinking' || type === 'llm/first-token' || type === 'turn/start' || type === 'step/start' || type === 'turn/end' || type === 'user/message' || type === 'session/created' || type === 'session/deleted') {
 				invalidated = true;
 			}
 		});
