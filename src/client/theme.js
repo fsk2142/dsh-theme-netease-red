@@ -1,10 +1,11 @@
 /*
- * dsh-theme-netease-red — 客户端主题模块（网易云音乐标准红，零冲突隔离版）
+ * dsh-theme-netease-red — 客户端主题模块（网易云音乐标准红，零冲突精简版）
  *
- * 多插件共存防冲突设计：
- * 1. 绝不占用 body::before / body::after，避免与壁纸类插件（如 dsh-any-background）冲突；
- * 2. 侧栏选中红竖标改用 inset box-shadow，不占用 ::before，避免与侧栏增强插件（如 dsh-better-sidebar）冲突；
- * 3. 克制使用 !important，不破坏第三方毛玻璃/透明化插件的透明度与模糊控制。
+ * 严格遵守零伪元素冲突约定：
+ * - 不占用 body::before / body::after（兼容壁纸插件）
+ * - 不占用 [data-row-key]::before / ::after 与 [data-chat-running]::after（兼容侧栏与状态插件）
+ * - 清理全部未使用的 .ncm-pop-* 死样式
+ * - 所有动画均受 @media (prefers-reduced-motion: reduce) 控制
  */
 
 var NCM_FONT_UI = "'Segoe UI Variable Text', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif";
@@ -114,7 +115,7 @@ function ncmCssClass(localName) {
 }
 
 var NCM_GLOBAL_CSS = [
-		':root {',
+	':root {',
 	'  --ncm-red: #EC4141;',
 	'  --ncm-red-deep: #C20C0C;',
 	'  --ncm-red-hover: #D73535;',
@@ -123,7 +124,6 @@ var NCM_GLOBAL_CSS = [
 	'}',
 	'::selection { background: rgba(236, 65, 65, 0.22); }',
 
-	// 独立顶栏细红条节点（绝不占用 body::before，确保与壁纸类插件 100% 共存）
 	'.ncm-top-accent-bar {',
 	'  position: fixed;',
 	'  top: 0;',
@@ -136,12 +136,11 @@ var NCM_GLOBAL_CSS = [
 	'  pointer-events: none;',
 	'}',
 
-	// Windows 11 桌面端标题栏轻红点缀（不使用 !important，兼容壁纸插件标题带控制）
 	'[data-windows-titlebar] {',
 	'  border-bottom: 1px solid rgba(236, 65, 65, 0.16);',
 	'}',
 
-	// 左侧栏激活态红竖标：使用 inset box-shadow，不占用 ::before，兼容 dsh-better-sidebar
+	// 左侧栏激活态仅用 inset box-shadow，零伪元素占用
 	'[data-row-key^="session:"][aria-selected="true"],',
 	'[data-row-key^="session:"][data-active="true"],',
 	ncmCssClass('sessionRow') + '[aria-selected="true"],',
@@ -151,7 +150,6 @@ var NCM_GLOBAL_CSS = [
 	'  box-shadow: inset 3px 0 0 var(--ncm-red);',
 	'}',
 
-	// 输入卡片：网易云红聚焦呼吸光环 + Windows 11 中文 IME 预编辑防抖
 	'[data-composer-card] {',
 	'  letter-spacing: normal;',
 	'  transition: box-shadow 0.18s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.18s ease;',
@@ -161,29 +159,28 @@ var NCM_GLOBAL_CSS = [
 	'  box-shadow: 0 0 0 1px rgba(236, 65, 65, 0.55), 0 4px 20px rgba(236, 65, 65, 0.12), 0 0 0 3px var(--ncm-red-ring);',
 	'}',
 
-	// 流式思考态配色统一为网易云红
 	'[data-chat-running], ' + ncmCssClass('running') + ' {',
 	'  --dsw-alias-label-deep-diving: #D33A31;',
 	'  --dsw-alias-label-deep-diving-shimmer: #F8A3A3;',
 	'}',
 
-	// 输入框底栏内联遥测胶囊（挂载于官方 conversation.composer.dock 插槽，与 token-saver 同行对齐）
-	'html[data-ncm-hide-st-strip="1"] .st-strip { display: none; }',
-		// 网易云音乐元素：黑胶旋转、音律跳动、侧栏当前会话音符与播放进度圆点
+	// 音乐动效（严格在 prefers-reduced-motion 下统一关闭）
 	'@keyframes ncm-vinyl-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }',
 	'@keyframes ncm-eq-bounce { 0%, 100% { transform: scaleY(0.35); } 50% { transform: scaleY(1); } }',
+	'@keyframes ncm-pop-in { from { opacity: 0; transform: translateY(6px) scale(0.98); } to { opacity: 1; transform: translateY(0) scale(1); } }',
 	'.ncm-vinyl-spin { transform-origin: center; animation: ncm-vinyl-spin 8s linear infinite; }',
 	'.ncm-capsule-pill:hover .ncm-vinyl-spin { animation-duration: 2.8s; }',
 	'.ncm-eq-bar { transform-origin: bottom center; animation: ncm-eq-bounce 1.1s ease-in-out infinite; }',
 	'.ncm-eq-bar-2 { animation-delay: 0.2s; }',
 	'.ncm-eq-bar-3 { animation-delay: 0.42s; }',
-	'@media (prefers-reduced-motion: reduce) { .ncm-vinyl-spin, .ncm-eq-bar { animation: none; } }',
+	'@media (prefers-reduced-motion: reduce) { .ncm-vinyl-spin, .ncm-eq-bar, .ncm-capsule-popover { animation: none; } }',
+
 	'.ncm-playhead-bar { position: relative; overflow: visible; }',
 	'.ncm-playhead-dot { position: absolute; top: 50%; right: -4px; width: 9px; height: 9px; border-radius: 50%; background: #FFFFFF; border: 2px solid #EC4141; transform: translateY(-50%); box-shadow: 0 0 6px rgba(236, 65, 65, 0.55); }',
-	// 左侧栏当前激活会话右侧轻盈红音符（仅用 ::after，不碰 ::before，兼容 dsh-better-sidebar）
-	'[data-row-key^="session:"][aria-selected="true"]::after, [data-row-key^="session:"][data-active="true"]::after { content: "♪"; margin-left: auto; padding-left: 6px; font-size: 11px; color: #EC4141; opacity: 0.85; flex-shrink: 0; }',
-	// 生成中状态右侧追加网易云红音律标记
-	'[data-chat-running]::after { content: "♪"; margin-left: 5px; font-size: 11px; color: #EC4141; display: inline-block; animation: ncm-eq-bounce 0.9s ease-in-out infinite; }',
+
+	// 收纳 dsh-plugin-save-token 原生底栏胶囊
+	'html[data-ncm-hide-st-strip="1"] .st-strip { display: none; }',
+
 	'.ncm-dock-wrap {',
 	'  position: relative;',
 	'  display: inline-flex;',
@@ -219,80 +216,16 @@ var NCM_GLOBAL_CSS = [
 	'  left: 0;',
 	'  bottom: calc(100% + 8px);',
 	'  z-index: 60;',
-	'  width: 310px;',
+	'  width: 372px;',
 	'  max-width: calc(100vw - 24px);',
 	'  border-radius: 12px;',
 	'  border: 1px solid rgba(236, 65, 65, 0.28);',
 	'  background: var(--dsw-alias-bg-overlay, #FFFFFF);',
 	'  color: var(--dsw-alias-label-primary, #262626);',
 	'  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);',
-	'  padding: 12px 14px;',
+	'  padding: 13px 15px;',
 	'  font-size: 12px;',
 	'  line-height: 1.5;',
 	'  animation: ncm-pop-in 0.16s cubic-bezier(0.16, 1, 0.3, 1) both;',
-	'}',
-	'@keyframes ncm-pop-in {',
-	'  from { opacity: 0; transform: translateY(6px) scale(0.98); }',
-	'  to { opacity: 1; transform: translateY(0) scale(1); }',
-	'}',
-	'.ncm-pop-header {',
-	'  display: flex;',
-	'  align-items: center;',
-	'  justify-content: space-between;',
-	'  padding-bottom: 8px;',
-	'  margin-bottom: 8px;',
-	'  border-bottom: 1px solid var(--dsw-alias-border-l1, #ECECEF);',
-	'}',
-	'.ncm-pop-title {',
-	'  display: inline-flex;',
-	'  align-items: center;',
-	'  gap: 6px;',
-	'  font-weight: 600;',
-	'  font-size: 12.5px;',
-	'  color: #EC4141;',
-	'}',
-	'.ncm-pop-grid {',
-	'  display: grid;',
-	'  grid-template-columns: 1fr 1fr;',
-	'  gap: 8px;',
-	'  margin-bottom: 8px;',
-	'}',
-	'.ncm-pop-metric {',
-	'  padding: 7px 9px;',
-	'  border-radius: 8px;',
-	'  background: var(--dsw-alias-bg-layer-2, #F9F9FA);',
-	'  border: 1px solid var(--dsw-alias-border-l1, #ECECEF);',
-	'}',
-	'.ncm-pop-metric-label {',
-	'  font-size: 11.5px;',
-	'  color: var(--dsw-alias-label-tertiary, #595959);',
-	'}',
-	'.ncm-pop-metric-val {',
-	'  font-size: 14px;',
-	'  font-weight: 600;',
-	'  font-variant-numeric: tabular-nums;',
-	'}',
-	'.ncm-pop-footer {',
-	'  display: flex;',
-	'  align-items: center;',
-	'  justify-content: space-between;',
-	'  gap: 8px;',
-	'  padding-top: 8px;',
-	'  border-top: 1px solid var(--dsw-alias-border-l1, #ECECEF);',
-	'  font-size: 11.5px;',
-	'  color: var(--dsw-alias-label-tertiary, #595959);',
-	'}',
-	'.ncm-pop-btn {',
-	'  border: 1px solid var(--dsw-alias-border-l2, #E2E2E7);',
-	'  background: transparent;',
-	'  color: var(--dsw-alias-label-primary, #262626);',
-	'  border-radius: 6px;',
-	'  padding: 2px 8px;',
-	'  font-size: 11.5px;',
-	'  cursor: pointer;',
-	'}',
-	'.ncm-pop-btn:hover {',
-	'  border-color: #EC4141;',
-	'  color: #EC4141;',
 	'}'
 ].join('\n');

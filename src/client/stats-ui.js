@@ -1,14 +1,11 @@
 /*
- * dsh-theme-netease-red — 客户端船板风「Token 消耗分析」看板 + 底栏内联遥测胶囊 (v0.1.7)
+ * dsh-theme-netease-red — 客户端船板风「Token 消耗分析」看板 + 底栏实时遥测胶囊 (v0.1.7 修复版)
  *
- * 1:1 对齐反重力船板补丁统计体验，融入网易云音乐标准红视觉体系：
- * - 四指标切换：加权等效 | 总 Tokens | 净新消耗 | 调用次数
- * - 五时间窗：今日 | 7天 | 30天 | 90天 | 全部
- * - 联动筛选栏：点击任意贡献网格日期格子或模型条即可实时联动过滤
- * - 四张核心 KPI 卡：主指标 / 平均缓存命中率 / 活跃天数&峰值 / 归因覆盖范围
- * - 按日消耗记录：26 周贡献热力网格 ⇄ 近 14 日趋势图双视图切换
- * - 按模型统计：具体模型 ⇄ 提供商双视图横向堆叠条
- * - 输入框底栏胶囊：根据当前模型自动推断上下文上限（64K/128K/200K/256K/1M），零手动配置
+ * 修复清单：
+ * - 底栏胶囊改走轻量 `/netease-red/live`（按 sessionId 精确查询，不回退到旧会话，流式期间每 1.5s 实时刷新）
+ * - 修复「隐藏胶囊」同时隐藏 save-token 原生胶囊的问题（shouldHide = mergeSaveTokenPill && capsuleEnabled）
+ * - 弹卡与胶囊文案全部纳入 LOCALE_ZH / LOCALE_EN 双语字典
+ * - 仅在 ETag 变化时写入 localStorage，避免每次轮询同步写盘
  */
 
 var _rawReact = require('react');
@@ -18,12 +15,12 @@ var react = (_rawReact && typeof _rawReact.createElement === 'function')
 
 var PLUGIN_ID = 'dsh-theme-netease-red';
 var NS = 'netease-red-theme';
-var STORAGE_KEY = 'ncm_red_stats_cache_v2';
+var STORAGE_KEY = 'ncm_red_stats_cache_v3';
 
 var LOCALE_ZH = {
 	nav: 'Token 统计看板',
 	title: 'Token 消耗分析',
-	desc: '基于本机 DSH 会话日志增量归因（默认主指标：加权等效，支持点击日期与模型联动过滤）',
+	desc: '基于近半年 / 一年本机 DSH 会话日志增量归因（默认主指标：加权等效，支持点击日期与模型联动过滤）',
 	refresh: '刷新',
 	hideCapsule: '隐藏胶囊',
 	showCapsule: '显示胶囊',
@@ -41,7 +38,8 @@ var LOCALE_ZH = {
 	w7d: '7天',
 	w30d: '30天',
 	w90d: '90天',
-	wAll: '全部',
+	wHalfYear: '半年',
+	wYear: '一年',
 	filterPrefix: '当前联动筛选：',
 	filterEmpty: '暂无筛选条件（点击下方日期格子或模型行即可联动过滤）',
 	clearFilter: '清除筛选',
@@ -71,13 +69,39 @@ var LOCALE_ZH = {
 	copyCli: '复制 Web 更新命令',
 	copied: '已复制',
 	mergeStOn: '收纳 Token Saver：开',
-	mergeStOff: '收纳 Token Saver：关'
+	mergeStOff: '收纳 Token Saver：关',
+	// 弹卡与底栏胶囊双语文案
+	popCurrentTurn: '当前轮次',
+	popTurnMeta: '第{turn}轮  总{steps}步  共耗时{sec}',
+	popWaitingTurn: '等待首次用量',
+	popStreamingBadge: '生成中',
+	popSpeed: '生成速度',
+	popStreamSpeed: '流式',
+	popE2eSpeed: '端到端',
+	popLatency: '响应耗时',
+	popStreamDur: '流式',
+	popTotalDur: '总计',
+	popNetDelta: '本轮净增',
+	popCacheRate: '缓存率',
+	popOutputRatio: '输出比例',
+	popReasoning: '思考链',
+	popContent: '正文/工具',
+	popSaverEngine: '省 Token 引擎',
+	popSavedText: '已节省 ~{n} tok',
+	popCompressedText: '压缩 {n} 次',
+	popSessionTotal: '会话总计',
+	popTurnsCalls: '{turns} 轮提问 / {calls} 次调用',
+	popAvgCache: '全轮次平均缓存',
+	pillCache: '缓存',
+	pillSaved: '省',
+	pillWaiting: '等待首次用量',
+	pillTitle: '实时遥测（悬停查看当前轮次详情，点击固定）'
 };
 
 var LOCALE_EN = {
 	nav: 'Token Stats',
 	title: 'Token Usage Analytics',
-	desc: 'Local incremental attribution from DSH session logs (default: Weighted Equivalent).',
+	desc: 'Local 6-month / 1-year incremental attribution from DSH logs (default: Weighted Equivalent).',
 	refresh: 'Refresh',
 	hideCapsule: 'Hide Pill',
 	showCapsule: 'Show Pill',
@@ -95,7 +119,8 @@ var LOCALE_EN = {
 	w7d: '7d',
 	w30d: '30d',
 	w90d: '90d',
-	wAll: 'All',
+	wHalfYear: '6m',
+	wYear: '1y',
 	filterPrefix: 'Active filter: ',
 	filterEmpty: 'None (click any heatmap day or model row below to cross-filter)',
 	clearFilter: 'Clear',
@@ -125,25 +150,74 @@ var LOCALE_EN = {
 	copyCli: 'Copy Web CLI',
 	copied: 'Copied',
 	mergeStOn: 'Merge Token Saver: ON',
-	mergeStOff: 'Merge Token Saver: OFF'
+	mergeStOff: 'Merge Token Saver: OFF',
+	popCurrentTurn: 'Current Turn',
+	popTurnMeta: 'Turn {turn}  {steps} steps  {sec}',
+	popWaitingTurn: 'Waiting for first usage',
+	popStreamingBadge: 'Streaming',
+	popSpeed: 'Speed',
+	popStreamSpeed: 'Stream',
+	popE2eSpeed: 'E2E',
+	popLatency: 'Latency',
+	popStreamDur: 'Stream',
+	popTotalDur: 'Total',
+	popNetDelta: 'Turn Delta',
+	popCacheRate: 'Cache',
+	popOutputRatio: 'Output Split',
+	popReasoning: 'Thinking',
+	popContent: 'Text/Tools',
+	popSaverEngine: 'Token Saver',
+	popSavedText: 'Saved ~{n} tok',
+	popCompressedText: '{n} compressed',
+	popSessionTotal: 'Session Total',
+	popTurnsCalls: '{turns} turns / {calls} calls',
+	popAvgCache: 'Avg cache',
+	pillCache: 'Cache',
+	pillSaved: 'Saved',
+	pillWaiting: 'Waiting…',
+	pillTitle: 'Live telemetry (hover for turn details, click to pin)'
 };
+
+function fmtTpl(tpl, vars) {
+	var out = String(tpl || '');
+	if (!vars) return out;
+	for (var k in vars) {
+		if (Object.prototype.hasOwnProperty.call(vars, k)) {
+			out = out.split('{' + k + '}').join(String(vars[k]));
+		}
+	}
+	return out;
+}
 
 function readLocalCache() {
 	try {
 		if (typeof localStorage === 'undefined') return null;
+		if (typeof localStorage.removeItem === 'function') {
+			localStorage.removeItem('ncm_red_stats_cache_v1');
+			localStorage.removeItem('ncm_red_stats_cache_v2');
+		}
 		var raw = localStorage.getItem(STORAGE_KEY);
 		if (!raw) return null;
 		var parsed = JSON.parse(raw);
-		if (parsed && typeof parsed === 'object' && Array.isArray(parsed.daily182)) return parsed;
+		if (parsed && typeof parsed === 'object' && Array.isArray(parsed.daily182) && Array.isArray(parsed.slices)) return parsed;
 	} catch (_) {}
 	return null;
 }
 
-function writeLocalCache(payload) {
+var lastWrittenEtag = '';
+function writeLocalCache(payload, etag) {
 	try {
 		if (typeof localStorage === 'undefined' || !payload) return;
+		if (etag && etag === lastWrittenEtag) return;
+		lastWrittenEtag = etag || String(payload.generatedAt || '');
 		localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
 	} catch (_) {}
+}
+
+/** 修复 P0-4：只有「收纳开关开启」且「本插件胶囊可见」时才隐藏 save-token 原生胶囊 */
+function computeShouldHideSaveToken(cfg) {
+	if (!cfg) return true;
+	return cfg.mergeSaveTokenPill !== false && cfg.capsuleEnabled !== false && cfg.statsEnabled !== false;
 }
 
 function syncSaveTokenStrip(hide) {
@@ -154,7 +228,7 @@ function syncSaveTokenStrip(hide) {
 	} catch (_) {}
 }
 
-var saveTokenAvailable = null; // null=未探测, true=已安装, false=未安装（不再重复请求）
+var saveTokenAvailable = null;
 var saveTokenData = null;
 
 function fetchSaveTokenSummary() {
@@ -199,7 +273,7 @@ function fetchStatsShared(force) {
 			return res.json().then(function (json) {
 				if (etag) sharedEtag = etag;
 				sharedPayload = json;
-				writeLocalCache(json);
+				writeLocalCache(json, etag);
 				return json;
 			});
 		})
@@ -207,6 +281,15 @@ function fetchStatsShared(force) {
 			sharedInflight = null;
 		});
 	return sharedInflight;
+}
+
+function fetchLiveSession(sessionId) {
+	if (typeof fetch !== 'function') return Promise.resolve(null);
+	var headers = { accept: 'application/json' };
+	if (sessionId) headers['x-ncm-session-id'] = sessionId;
+	return fetch('/netease-red/live', { headers: headers })
+		.then(function (res) { return res.ok ? res.json() : null; })
+		.catch(function () { return null; });
 }
 
 function fmtTok(n) {
@@ -262,7 +345,7 @@ var S = {
 	headRow: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '4px' },
 	title: { margin: 0, fontSize: '18px', fontWeight: '700', color: 'var(--dsw-alias-label-primary)' },
 	metaBadge: { fontSize: '11.5px', padding: '2px 10px', borderRadius: '999px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
-	desc: { margin: '0 0 14px', fontSize: '13.5px', color: 'var(--dsw-alias-label-tertiary)' },
+	desc: { margin: '0 0 14px', fontSize: '12.5px', color: 'var(--dsw-alias-label-tertiary)' },
 	ctrlRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: '12px' },
 	segBox: { display: 'inline-flex', alignItems: 'center', gap: '2px', padding: '3px', borderRadius: '9px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)' },
 	segItem: function (active) {
@@ -288,7 +371,6 @@ var S = {
 	cardSub: { margin: '0 0 12px', fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)' }
 };
 
-// 26 周贡献热力网格（网易云红 5 档色阶，支持悬停提示与点击联动筛选）
 function VinylDiscSvg(props) {
 	var size = props && props.size ? props.size : 18;
 	var spin = !props || props.spin !== false;
@@ -351,11 +433,10 @@ function HeatmapGrid(props) {
 		return palette[4];
 	}
 
-	// 按 26 列 × 7 行（周一至周日）排布
 	var weeks = [];
 	var col = [];
 	if (days.length > 0) {
-		var firstDow = (new Date(days[0].ts).getDay() + 6) % 7; // 0=Mon..6=Sun
+		var firstDow = (new Date(days[0].ts).getDay() + 6) % 7;
 		for (var pad = 0; pad < firstDow; pad++) col.push(null);
 	}
 	for (var j = 0; j < days.length; j++) {
@@ -370,7 +451,6 @@ function HeatmapGrid(props) {
 		weeks.push(col);
 	}
 
-	// 月份标签
 	var monthLabels = [];
 	var lastMonth = -1;
 	for (var w = 0; w < weeks.length; w++) {
@@ -383,11 +463,8 @@ function HeatmapGrid(props) {
 		}
 	}
 
-	var cell = 13;
-	var gap = 4;
-	var step = cell + gap;
-	var padL = 24;
-	var padT = 18;
+	var isYearView = days.length > 200;
+	var cell = isYearView ? 12 : 13, gap = isYearView ? 3 : 4, step = cell + gap, padL = 24, padT = 18;
 	var svgW = padL + weeks.length * step + 4;
 	var svgH = padT + 7 * step + 4;
 
@@ -405,7 +482,7 @@ function HeatmapGrid(props) {
 				height: cell,
 				rx: 3,
 				fill: levelColor(item.val),
-				stroke: isSel ? '#C20C0C' : (item.inWindow ? 'transparent' : 'transparent'),
+				stroke: isSel ? '#C20C0C' : 'transparent',
 				strokeWidth: isSel ? 2 : 0,
 				opacity: item.inWindow ? 1 : 0.35,
 				style: { cursor: 'pointer' },
@@ -422,9 +499,7 @@ function HeatmapGrid(props) {
 				monthLabels.map(function (ml) {
 					return react.createElement('text', { key: ml.col, x: padL + ml.col * step, y: 12, fontSize: '10.5', fill: 'var(--dsw-alias-label-tertiary)' }, ml.label);
 				}),
-				[
-					[0, '一'], [2, '三'], [4, '五'], [6, '日']
-				].map(function (pair) {
+				[[0, '一'], [2, '三'], [4, '五'], [6, '日']].map(function (pair) {
 					return react.createElement('text', { key: pair[0], x: 2, y: padT + pair[0] * step + 10, fontSize: '10', fill: 'var(--dsw-alias-label-tertiary)' }, pair[1]);
 				}),
 				rects
@@ -447,7 +522,6 @@ function HeatmapGrid(props) {
 	);
 }
 
-// 近 14 日三色堆叠柱状图
 function Trend14Chart(props) {
 	var daily = (props.days || []).slice(-14);
 	var hoverState = react.useState(-1);
@@ -511,7 +585,7 @@ function NetEaseStatsSectionInner(props) {
 	var metricState = react.useState('weighted');
 	var metric = metricState[0];
 	var setMetric = metricState[1];
-	var winState = react.useState('all');
+	var winState = react.useState('6m');
 	var winId = winState[0];
 	var setWinId = winState[1];
 	var chartTabState = react.useState('grid');
@@ -559,7 +633,12 @@ function NetEaseStatsSectionInner(props) {
 		var load = function (force) {
 			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 			fetchStatsShared(Boolean(force))
-				.then(function (json) { if (alive && json) { setData(json); setErr(null); } })
+				.then(function (json) {
+					if (!alive || !json) return;
+					setData(json);
+					setErr(null);
+					syncSaveTokenStrip(computeShouldHideSaveToken(json.config));
+				})
 				.catch(function (e) { if (alive) setErr(String(e && e.message ? e.message : e)); });
 		};
 		load(tick > 0);
@@ -577,14 +656,17 @@ function NetEaseStatsSectionInner(props) {
 
 	var updateConfig = function (patch) {
 		setBusy(true);
+		var mergedCfg = Object.assign({}, (data && data.config) || { statsEnabled: true, capsuleEnabled: true, autoUpdateCheck: true, mergeSaveTokenPill: true }, patch);
+		syncSaveTokenStrip(computeShouldHideSaveToken(mergedCfg));
 		fetch('/netease-red/config', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
 			body: JSON.stringify(patch)
 		})
 			.then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
-			.then(function () {
+			.then(function (res) {
 				sharedEtag = '';
+				if (res && res.config) syncSaveTokenStrip(computeShouldHideSaveToken(res.config));
 				setTick(function (k) { return k + 1; });
 				if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ncm-stats-config-changed'));
 			})
@@ -617,21 +699,24 @@ function NetEaseStatsSectionInner(props) {
 		);
 	}
 
-	// 基于 slices 实时计算当前时间窗 × 点击日期 × 点击模型的联动数据
 	var slices = Array.isArray(data.slices) ? data.slices : [];
 	var daily182 = Array.isArray(data.daily182) ? data.daily182 : [];
-	var todayKey = data.todayKey || (daily182.length ? daily182[daily182.length - 1].date : '');
-	var winDaysMap = { today: 1, '7d': 7, '30d': 30, '90d': 90, all: 9999 };
-	var maxAgeDays = winDaysMap[winId] || 9999;
-	var cutoffTs = maxAgeDays >= 9999 ? 0 : (Date.now() - maxAgeDays * 86400000);
+	var daily365 = Array.isArray(data.daily365) && data.daily365.length > 0 ? data.daily365 : daily182;
+	var activeDaily = winId === '1y' ? daily365 : daily182;
+	var todayKey = data.todayKey || (activeDaily.length ? activeDaily[activeDaily.length - 1].date : '');
+	var winDaysMap = { today: 1, '7d': 7, '30d': 30, '90d': 90, '6m': 182, '1y': 365 };
+	var maxAgeDays = winDaysMap[winId] || 182;
+	var allowedDateSet = {};
+	var startIdx = Math.max(0, activeDaily.length - maxAgeDays);
+	for (var ai = startIdx; ai < activeDaily.length; ai++) {
+		allowedDateSet[activeDaily[ai].date] = true;
+	}
 
-	var inWindow = function (dateStr, ts) {
+	var inWindow = function (dateStr) {
 		if (winId === 'today') return dateStr === todayKey;
-		if (cutoffTs === 0) return true;
-		return ts >= cutoffTs;
+		return Boolean(allowedDateSet[dateStr]);
 	};
 
-	// 计算热力图（受时间窗高亮 + 模型筛选影响，不受单日筛选影响以便随时切换日期）
 	var dayAggMap = {};
 	for (var si = 0; si < slices.length; si++) {
 		var sl = slices[si];
@@ -648,12 +733,12 @@ function NetEaseStatsSectionInner(props) {
 		curD.requests += sl.requests;
 	}
 
-	var heatmapDays = daily182.map(function (d) {
+	var heatmapDays = activeDaily.map(function (d) {
 		var hit = dayAggMap[d.date] || { uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, requests: 0 };
 		return {
 			date: d.date,
 			ts: d.ts,
-			inWindow: inWindow(d.date, d.ts),
+			inWindow: inWindow(d.date),
 			val: metricValue(hit, metric),
 			uncachedInputTokens: hit.uncached,
 			cacheReadTokens: hit.cacheRead,
@@ -663,14 +748,12 @@ function NetEaseStatsSectionInner(props) {
 		};
 	});
 
-	// 连续活跃天数（从今天/昨天往前数）
 	var streakDays = 0;
 	for (var k = heatmapDays.length - 1; k >= 0; k--) {
 		if (heatmapDays[k].requests > 0) streakDays += 1;
 		else if (k < heatmapDays.length - 1) break;
 	}
 
-	// 计算 KPI 与模型表（受时间窗 + 日期筛选 + 模型筛选三重联动）
 	var totUnc = 0, totCR = 0, totCW = 0, totOut = 0, totReas = 0, totReq = 0;
 	var activeDaySet = {};
 	var peakDay = { date: '—', val: 0 };
@@ -679,7 +762,7 @@ function NetEaseStatsSectionInner(props) {
 
 	for (var idx = 0; idx < slices.length; idx++) {
 		var row = slices[idx];
-		if (!inWindow(row.date, row.ts)) continue;
+		if (!inWindow(row.date)) continue;
 		if (selDate && row.date !== selDate) continue;
 		if (selModel && row.model !== selModel && row.provider !== selModel) continue;
 
@@ -734,36 +817,23 @@ function NetEaseStatsSectionInner(props) {
 	var maxGroupVal = groupRows.length > 0 ? Math.max(1, groupRows[0].val) : 1;
 	var mainLabelKey = metric === 'total' ? 'kpiMainTotal' : metric === 'net' ? 'kpiMainNet' : metric === 'calls' ? 'kpiMainCalls' : 'kpiMainWeighted';
 
-	// 控制栏（四指标 + 五时间窗 + 刷新/胶囊/导出）
 	var ctrlBar = react.createElement('div', { style: S.ctrlRow },
 		react.createElement('div', { style: S.segBox },
-			[
-				['weighted', t('mWeighted')],
-				['total', t('mTotal')],
-				['net', t('mNet')],
-				['calls', t('mCalls')]
-			].map(function (p) {
+			[['weighted', t('mWeighted')], ['total', t('mTotal')], ['net', t('mNet')], ['calls', t('mCalls')]].map(function (p) {
 				return react.createElement('button', { key: p[0], style: S.segItem(metric === p[0]), onClick: function () { setMetric(p[0]); } }, p[1]);
 			})
 		),
 		react.createElement('div', { style: S.segBox },
-			[
-				['today', t('wToday')],
-				['7d', t('w7d')],
-				['30d', t('w30d')],
-				['90d', t('w90d')],
-				['all', t('wAll')]
-			].map(function (p) {
+			[['today', t('wToday')], ['7d', t('w7d')], ['30d', t('w30d')], ['90d', t('w90d')], ['6m', t('wHalfYear')], ['1y', t('wYear')]].map(function (p) {
 				return react.createElement('button', { key: p[0], style: S.segItem(winId === p[0]), onClick: function () { setWinId(p[0]); } }, p[1]);
 			})
 		),
 		react.createElement('button', { style: S.btn, onClick: function () { sharedEtag = ''; setTick(function (k) { return k + 1; }); } }, t('refresh')),
 		react.createElement('button', { style: S.btn, disabled: busy, onClick: function () { updateConfig({ capsuleEnabled: !cfg.capsuleEnabled }); } }, cfg.capsuleEnabled ? t('hideCapsule') : t('showCapsule')),
-		react.createElement('button', { style: S.btn, disabled: busy, onClick: function () { var nextVal = cfg.mergeSaveTokenPill === false; if (nextVal) saveTokenAvailable = null; syncSaveTokenStrip(nextVal); updateConfig({ mergeSaveTokenPill: nextVal }); } }, cfg.mergeSaveTokenPill === false ? t('mergeStOff') : t('mergeStOn')),
-		react.createElement('button', { style: S.btn, onClick: function () { downloadCsv(daily182); } }, t('exportCsv'))
+		react.createElement('button', { style: S.btn, disabled: busy, onClick: function () { var nextVal = cfg.mergeSaveTokenPill === false; if (nextVal) saveTokenAvailable = null; updateConfig({ mergeSaveTokenPill: nextVal }); } }, cfg.mergeSaveTokenPill === false ? t('mergeStOff') : t('mergeStOn')),
+		react.createElement('button', { style: S.btn, onClick: function () { downloadCsv(activeDaily); } }, t('exportCsv'))
 	);
 
-	// 联动筛选状态条
 	var hasFilter = Boolean(selDate || selModel);
 	var filterBar = react.createElement('div', { style: S.filterBar },
 		react.createElement('span', null, t('filterPrefix')),
@@ -773,7 +843,6 @@ function NetEaseStatsSectionInner(props) {
 		hasFilter ? react.createElement('button', { style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: '#EC4141', cursor: 'pointer', fontSize: '12px' }, onClick: function () { setSelDate(''); setSelModel(''); } }, t('clearFilter')) : null
 	);
 
-	// 四张船板风核心 KPI 卡片
 	var kpiCards = react.createElement('div', { style: S.kpiGrid },
 		react.createElement('div', { style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t(mainLabelKey)),
@@ -797,7 +866,6 @@ function NetEaseStatsSectionInner(props) {
 		)
 	);
 
-	// 按日消耗记录卡片（贡献网格 ⇄ 近14日趋势）
 	var dailyCard = react.createElement('div', { style: S.cardBox },
 		react.createElement('div', { style: S.cardHead },
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } }, react.createElement(EqBarsSvg, { size: 14 }), react.createElement('h3', { style: S.cardTitle }, t('secDaily'))),
@@ -812,7 +880,6 @@ function NetEaseStatsSectionInner(props) {
 			: react.createElement(Trend14Chart, { days: heatmapDays, selectedDate: selDate, onSelectDate: setSelDate })
 	);
 
-	// 按模型统计卡片（船板风横向堆叠进度条）
 	var modelCard = react.createElement('div', { style: S.cardBox },
 		react.createElement('div', { style: S.cardHead },
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } }, react.createElement(HeadphoneSvg, null), react.createElement('h3', { style: S.cardTitle }, t('secModel'))),
@@ -834,12 +901,9 @@ function NetEaseStatsSectionInner(props) {
 				return react.createElement('div', {
 					key: g.key,
 					onClick: function () { setSelModel(isPicked ? '' : g.key); },
-					style: {
-						padding: '7px 8px', margin: '0 -8px 4px', borderRadius: '8px', cursor: 'pointer',
-						background: isPicked ? 'rgba(236,65,65,0.08)' : 'transparent'
-					}
+					style: { padding: '7px 8px', margin: '0 -8px 4px', borderRadius: '8px', cursor: 'pointer', background: isPicked ? 'rgba(236,65,65,0.08)' : 'transparent' }
 				},
-					react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '5px', fontSize: '13.5px' } },
+					react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '5px', fontSize: '12.5px' } },
 						react.createElement('strong', { style: { color: isPicked ? '#EC4141' : 'var(--dsw-alias-label-primary)' } }, g.key),
 						react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '10px', fontVariantNumeric: 'tabular-nums', fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } },
 							react.createElement('span', null, fmtInt(g.requests) + '次'),
@@ -860,7 +924,6 @@ function NetEaseStatsSectionInner(props) {
 			})
 	);
 
-	// 底部版本与自动更新条
 	var updateBar = react.createElement('div', {
 		style: {
 			display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
@@ -910,22 +973,6 @@ function NetEaseStatsSection(props) {
 	}
 }
 
-function ContextRingSvg(props) {
-	var p = Math.max(0, Math.min(100, props.percent || 0));
-	var r = 5.5;
-	var c = 2 * Math.PI * r;
-	var offset = c - (p / 100) * c;
-	var color = p >= 85 ? '#EC4141' : p >= 60 ? '#F59E0B' : '#22A06B';
-	return react.createElement('svg', { width: '14', height: '14', viewBox: '0 0 14 14', style: { display: 'block', flexShrink: 0 } },
-		react.createElement('circle', { cx: '7', cy: '7', r: String(r), fill: 'none', stroke: 'rgba(128,128,128,0.22)', strokeWidth: '2' }),
-		react.createElement('circle', {
-			cx: '7', cy: '7', r: String(r), fill: 'none', stroke: color, strokeWidth: '2',
-			strokeDasharray: c.toFixed(2), strokeDashoffset: offset.toFixed(2),
-			strokeLinecap: 'round', transform: 'rotate(-90 7 7)'
-		})
-	);
-}
-
 function fmtSec(ms) {
 	if (!ms || ms <= 0) return '—';
 	var s = ms / 1000;
@@ -936,12 +983,13 @@ function fmtSpeed(v) {
 	return v && v > 0 ? v.toFixed(1) + ' tok/s' : '—';
 }
 
-// 挂载于官方 conversation.composer.dock 的内联实时遥测胶囊（1:1 船板风当前轮次弹出卡）
+// 挂载于官方 conversation.composer.dock 的内联实时遥测胶囊（完整双语、按 sessionId 精确拉取 /netease-red/live）
 function ComposerTelemetryPillInner(props) {
+	var t = (props && typeof props.t === 'function') ? props.t : function (k) { return LOCALE_ZH[k] || k; };
 	var sessionId = props && props.sessionId ? String(props.sessionId) : '';
-	var dataState = react.useState(function () { return sharedPayload; });
-	var data = dataState[0];
-	var setData = dataState[1];
+	var liveState = react.useState(null);
+	var liveResp = liveState[0];
+	var setLiveResp = liveState[1];
 	var pinnedState = react.useState(false);
 	var pinned = pinnedState[0];
 	var setPinned = pinnedState[1];
@@ -956,31 +1004,38 @@ function ComposerTelemetryPillInner(props) {
 
 	react.useEffect(function () {
 		var alive = true;
-		var pull = function (force) {
-			if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-			fetchStatsShared(Boolean(force))
-				.then(function (json) {
-					if (!alive || !json) return;
-					setData(json);
-					var shouldHide = !json.config || json.config.mergeSaveTokenPill !== false;
-					syncSaveTokenStrip(shouldHide);
-					if (shouldHide) {
-						fetchSaveTokenSummary().then(function (st) { if (alive && st) setStInfo(st); });
-					}
-				})
-				.catch(function () {});
+		var currentMs = 6000;
+		var timer = null;
+		// 仅在 sessionId 变化时清空旧会话显示，绝不因流式状态变化反复清空或重跑 effect
+		setLiveResp(null);
+		var pull = function () {
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			fetchLiveSession(sessionId).then(function (json) {
+				if (!alive || !json) return;
+				setLiveResp(json);
+				var streaming = Boolean(json.session && json.session.telemetry && json.session.telemetry.streaming);
+				var nextMs = streaming ? 1500 : 6000;
+				if (nextMs !== currentMs) {
+					if (timer !== null) clearInterval(timer);
+					currentMs = nextMs;
+					timer = setInterval(pull, currentMs);
+				}
+				var shouldHide = computeShouldHideSaveToken(json.config);
+				syncSaveTokenStrip(shouldHide);
+				if (shouldHide) {
+					fetchSaveTokenSummary().then(function (st) { if (alive && st) setStInfo(st); });
+				}
+			});
 		};
-		pull(false);
-		var timer = setInterval(function () { pull(false); }, 8000);
-		var onCfg = function () { pull(true); };
-		var onVis = function () {
-			if (typeof document !== 'undefined' && document.visibilityState === 'visible') pull(false);
-		};
+		timer = setInterval(pull, currentMs);
+		pull();
+		var onCfg = function () { pull(); };
+		var onVis = function () { if (typeof document !== 'undefined' && document.visibilityState === 'visible') pull(); };
 		if (typeof window !== 'undefined') window.addEventListener('ncm-stats-config-changed', onCfg);
 		if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis);
 		return function () {
 			alive = false;
-			clearInterval(timer);
+			if (timer !== null) clearInterval(timer);
 			if (typeof window !== 'undefined') window.removeEventListener('ncm-stats-config-changed', onCfg);
 			if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis);
 		};
@@ -997,18 +1052,20 @@ function ComposerTelemetryPillInner(props) {
 		return function () { document.removeEventListener('click', onDocClick); };
 	}, [pinned]);
 
-	if (data && (data.enabled === false || (data.config && data.config.capsuleEnabled === false))) return null;
+	var cfg = (liveResp && liveResp.config) || (sharedPayload && sharedPayload.config) || { statsEnabled: true, capsuleEnabled: true, mergeSaveTokenPill: true };
+	var shouldHideSt = computeShouldHideSaveToken(cfg);
+	if ((liveResp && liveResp.enabled === false) || cfg.statsEnabled === false || cfg.capsuleEnabled === false) {
+		syncSaveTokenStrip(false);
+		return null;
+	}
 
-	var curSess = (data && data.sessionsById && sessionId && data.sessionsById[sessionId]) || (data && data.activeSession) || null;
+	var curSess = (liveResp && liveResp.session) || null;
+	var hasUsage = Boolean(curSess && curSess.hasUsage);
 	var limit = (curSess && curSess.contextLimit) || 128000;
-	var ctxTokens = curSess ? (curSess.contextTokens || 0) : 0;
+	var ctxTokens = hasUsage ? (curSess.contextTokens || 0) : 0;
 	var ctxPct = limit > 0 ? Math.min(100, Math.round((ctxTokens / limit) * 100)) : 0;
-	var avgCache = curSess ? Number(curSess.cacheHitPercent || 0) : 0;
-	var tel = (curSess && curSess.telemetry) || {
-		turnIndex: 0, turnSteps: 0, totalTurns: 0, totalCalls: 0,
-		totalMs: 0, ttftMs: 0, streamMs: 0, streamTokPerSec: 0, e2eTokPerSec: 0,
-		turnNetDelta: 0, turnCacheHitPercent: 0, reasoningPercent: 0, contentPercent: 100, hasReasoningBreakdown: false
-	};
+	var avgCache = hasUsage ? Number(curSess.cacheHitPercent || 0) : 0;
+	var tel = (hasUsage && curSess.telemetry) || null;
 
 	var showPop = pinned || hovered;
 	var rowStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginBottom: '7px', fontSize: '12px' };
@@ -1017,72 +1074,69 @@ function ComposerTelemetryPillInner(props) {
 
 	var popoverNode = showPop ? react.createElement('div', {
 		className: 'ncm-capsule-popover',
-		style: { width: '372px', padding: '13px 15px' },
 		onClick: function (e) { e.stopPropagation(); }
 	},
-		// 第一段：当前轮次标题行
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '8px', marginBottom: '9px', borderBottom: '1px solid var(--dsw-alias-border-l1, #ECECEF)' } },
-			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } }, react.createElement(VinylDiscSvg, { size: 16, spin: true }), react.createElement('strong', { style: { fontSize: '13.5px', color: 'var(--dsw-alias-label-primary)' } }, '当前轮次')),
+			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } },
+				react.createElement(VinylDiscSvg, { size: 16, spin: true }),
+				react.createElement('strong', { style: { fontSize: '13.5px', color: 'var(--dsw-alias-label-primary)' } }, t('popCurrentTurn')),
+				tel && tel.streaming ? react.createElement('span', { style: { padding: '1px 6px', borderRadius: '99px', fontSize: '10.5px', background: 'rgba(236,65,65,0.14)', color: '#EC4141', fontWeight: '600' } }, t('popStreamingBadge')) : null
+			),
 			react.createElement('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' } },
-				tel.turnIndex > 0
-					? ('第' + tel.turnIndex + '轮  总' + tel.turnSteps + '步  共耗时' + (tel.totalMs > 0 ? Math.round(tel.totalMs / 1000) + 's' : '—'))
-					: '等待本轮回复'
+				tel
+					? fmtTpl(t('popTurnMeta'), { turn: tel.turnIndex, steps: tel.turnSteps, sec: tel.totalMs > 0 ? Math.round(tel.totalMs / 1000) + 's' : '—' })
+					: t('popWaitingTurn')
 			)
 		),
-		// 生成速度
 		react.createElement('div', { style: rowStyle },
-			react.createElement('span', { style: labelStyle }, '生成速度'),
-			react.createElement('span', { style: valStyle }, '流式 ' + fmtSpeed(tel.streamTokPerSec) + '  |  端到端 ' + fmtSpeed(tel.e2eTokPerSec))
+			react.createElement('span', { style: labelStyle }, t('popSpeed')),
+			react.createElement('span', { style: valStyle }, t('popStreamSpeed') + ' ' + fmtSpeed(tel && tel.streamTokPerSec) + '  |  ' + t('popE2eSpeed') + ' ' + fmtSpeed(tel && tel.e2eTokPerSec))
 		),
-		// 响应耗时
 		react.createElement('div', { style: rowStyle },
-			react.createElement('span', { style: labelStyle }, '响应耗时'),
-			react.createElement('span', { style: valStyle }, 'TTFT ' + fmtSec(tel.ttftMs) + '  |  流式 ' + fmtSec(tel.streamMs) + '  |  总计 ' + fmtSec(tel.totalMs))
+			react.createElement('span', { style: labelStyle }, t('popLatency')),
+			react.createElement('span', { style: valStyle }, 'TTFT ' + fmtSec(tel && tel.ttftMs) + '  |  ' + t('popStreamDur') + ' ' + fmtSec(tel && tel.streamMs) + '  |  ' + t('popTotalDur') + ' ' + fmtSec(tel && tel.totalMs))
 		),
-		// 本轮净增 + 缓存率胶囊
 		react.createElement('div', { style: rowStyle },
-			react.createElement('span', { style: labelStyle }, '本轮净增'),
+			react.createElement('span', { style: labelStyle }, t('popNetDelta')),
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
-				react.createElement('span', { style: valStyle }, '+' + fmtTok(tel.turnNetDelta)),
+				react.createElement('span', { style: valStyle }, tel ? ('+' + fmtTok(tel.turnNetDelta)) : '—'),
 				react.createElement('span', {
 					style: {
 						padding: '1px 8px', borderRadius: '6px', fontSize: '11.5px', fontWeight: '600',
-						border: '1px solid ' + (tel.turnCacheHitPercent >= 50 ? 'rgba(34,160,107,0.35)' : 'rgba(236,65,65,0.35)'),
-						background: tel.turnCacheHitPercent >= 50 ? 'rgba(34,160,107,0.12)' : 'rgba(236,65,65,0.12)',
-						color: tel.turnCacheHitPercent >= 50 ? '#22A06B' : '#EC4141',
+						border: '1px solid ' + ((tel && tel.turnCacheHitPercent >= 50) ? 'rgba(34,160,107,0.35)' : 'rgba(236,65,65,0.35)'),
+						background: (tel && tel.turnCacheHitPercent >= 50) ? 'rgba(34,160,107,0.12)' : 'rgba(236,65,65,0.12)',
+						color: (tel && tel.turnCacheHitPercent >= 50) ? '#22A06B' : '#EC4141',
 						fontVariantNumeric: 'tabular-nums'
 					}
-				}, '缓存率 ' + tel.turnCacheHitPercent.toFixed(1) + '%')
+				}, t('popCacheRate') + ' ' + (tel ? tel.turnCacheHitPercent.toFixed(1) : '0.0') + '%')
 			)
 		),
-		// 输出比例（思考链 vs 正文/工具双色条）
 		react.createElement('div', { style: Object.assign({}, rowStyle, { marginBottom: '10px' }) },
-			react.createElement('span', { style: labelStyle }, '输出比例'),
+			react.createElement('span', { style: labelStyle }, t('popOutputRatio')),
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '11.5px', fontVariantNumeric: 'tabular-nums' } },
-				react.createElement('span', { style: { color: '#EC4141', fontWeight: '600' } }, '思考链 ' + tel.reasoningPercent + '%'),
+				react.createElement('span', { style: { color: '#EC4141', fontWeight: '600' } }, t('popReasoning') + ' ' + (tel ? tel.reasoningPercent : 0) + '%'),
 				react.createElement('div', { style: { width: '92px', height: '7px', borderRadius: '99px', background: 'var(--dsw-alias-bg-layer-3, #EFEFF2)', overflow: 'hidden', display: 'flex' } },
-					tel.reasoningPercent > 0 ? react.createElement('div', { style: { width: tel.reasoningPercent + '%', background: '#EC4141' } }) : null,
-					tel.contentPercent > 0 ? react.createElement('div', { style: { width: tel.contentPercent + '%', background: '#3B8B88' } }) : null
+					tel && tel.reasoningPercent > 0 ? react.createElement('div', { style: { width: tel.reasoningPercent + '%', background: '#EC4141' } }) : null,
+					react.createElement('div', { style: { width: (tel ? tel.contentPercent : 100) + '%', background: '#3B8B88' } })
 				),
-				react.createElement('span', { style: { color: '#3B8B88', fontWeight: '600' } }, '正文/工具 ' + tel.contentPercent + '%')
+				react.createElement('span', { style: { color: '#3B8B88', fontWeight: '600' } }, t('popContent') + ' ' + (tel ? tel.contentPercent : 100) + '%')
 			)
 		),
-		// 可选联动行：收纳 dsh-plugin-save-token 节省数据
-		((!data || !data.config || data.config.mergeSaveTokenPill !== false) && stInfo)
+		(shouldHideSt && stInfo)
 			? react.createElement('div', { style: Object.assign({}, rowStyle, { marginBottom: '10px' }) },
-				react.createElement('span', { style: labelStyle }, '省 Token 引擎'),
+				react.createElement('span', { style: labelStyle }, t('popSaverEngine')),
 				react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
-					react.createElement('span', { style: Object.assign({}, valStyle, { color: '#22A06B' }) }, '已节省 ~' + fmtTok(stInfo.avoidedTokens) + ' tok'),
-					react.createElement('span', { style: { padding: '1px 7px', borderRadius: '6px', fontSize: '11px', background: 'rgba(34,160,107,0.12)', color: '#22A06B', fontWeight: '600' } }, '压缩 ' + fmtInt(stInfo.compressed) + ' 次')
+					react.createElement('span', { style: Object.assign({}, valStyle, { color: '#22A06B' }) }, fmtTpl(t('popSavedText'), { n: fmtTok(stInfo.avoidedTokens) })),
+					react.createElement('span', { style: { padding: '1px 7px', borderRadius: '6px', fontSize: '11px', background: 'rgba(34,160,107,0.12)', color: '#22A06B', fontWeight: '600' } }, fmtTpl(t('popCompressedText'), { n: fmtInt(stInfo.compressed) }))
 				)
 			)
 			: null,
-		// 第二段：会话总计
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--dsw-alias-border-l1, #ECECEF)', borderBottom: '1px solid var(--dsw-alias-border-l1, #ECECEF)', marginBottom: '8px' } },
-			react.createElement('strong', { style: { fontSize: '13px', color: 'var(--dsw-alias-label-primary)' } }, '会话总计'),
-			react.createElement('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' } }, tel.totalTurns + ' 轮提问 / ' + tel.totalCalls + ' 次调用')
+			react.createElement('strong', { style: { fontSize: '13px', color: 'var(--dsw-alias-label-primary)' } }, t('popSessionTotal')),
+			react.createElement('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' } },
+				fmtTpl(t('popTurnsCalls'), { turns: tel ? tel.totalTurns : 0, calls: tel ? tel.totalCalls : 0 })
+			)
 		),
-		// 底部：上下文进度条 + 全轮次平均缓存
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', fontSize: '12px', fontVariantNumeric: 'tabular-nums' } },
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
 				react.createElement('div', { className: 'ncm-playhead-bar', style: { width: '80px', height: '6px', borderRadius: '99px', background: 'var(--dsw-alias-bg-layer-3, #EFEFF2)', border: '1px solid var(--dsw-alias-border-l2)' } },
@@ -1093,11 +1147,13 @@ function ComposerTelemetryPillInner(props) {
 				react.createElement('strong', { style: { color: '#22A06B' } }, fmtTok(ctxTokens) + '/' + fmtTok(limit) + ' (' + ctxPct + '%)')
 			),
 			react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } },
-				'全轮次平均缓存 ',
+				t('popAvgCache') + ' ',
 				react.createElement('strong', { style: { color: avgCache >= 50 ? '#22A06B' : '#EC4141' } }, avgCache.toFixed(1) + '%')
 			)
 		)
 	) : null;
+
+	var displaySpeed = tel && (tel.streamTokPerSec || tel.e2eTokPerSec);
 
 	return react.createElement('div', {
 		className: 'ncm-dock-wrap',
@@ -1116,26 +1172,23 @@ function ComposerTelemetryPillInner(props) {
 		react.createElement('button', {
 			type: 'button',
 			className: 'ncm-capsule-pill',
-			title: '实时遥测（悬停查看当前轮次详情，点击固定）',
+			title: t('pillTitle'),
 			onClick: function (e) {
 				e.stopPropagation();
 				setPinned(function (v) { return !v; });
-				sharedEtag = '';
-				fetchStatsShared(true).then(function (j) { if (j) setData(j); }).catch(function () {});
+				fetchLiveSession(sessionId).then(function (j) { if (j) setLiveResp(j); });
 			}
 		},
 			react.createElement(VinylDiscSvg, { size: 14, spin: true }),
-			react.createElement('span', { style: { fontWeight: '600', color: '#EC4141' } }, ctxPct + '%'),
-			tel.streamTokPerSec > 0 ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
-			tel.streamTokPerSec > 0 ? react.createElement('span', null, tel.streamTokPerSec.toFixed(0) + ' tok/s') : null,
-			react.createElement('span', { className: 'ncm-capsule-sep' }, '·'),
-			react.createElement('span', null, '缓存 ' + Math.round(avgCache) + '%'),
-			((!data || !data.config || data.config.mergeSaveTokenPill !== false) && stInfo && stInfo.avoidedTokens > 0)
-				? react.createElement('span', { className: 'ncm-capsule-sep' }, '·')
-				: null,
-			((!data || !data.config || data.config.mergeSaveTokenPill !== false) && stInfo && stInfo.avoidedTokens > 0)
-				? react.createElement('span', { style: { color: '#22A06B', fontWeight: '600' } }, '省 ' + fmtTok(stInfo.avoidedTokens))
-				: null
+			hasUsage
+				? react.createElement('span', { style: { fontWeight: '600', color: '#EC4141' } }, ctxPct + '%')
+				: react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('pillWaiting')),
+			hasUsage && displaySpeed ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
+			hasUsage && displaySpeed ? react.createElement('span', null, displaySpeed.toFixed(0) + ' tok/s') : null,
+			hasUsage ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
+			hasUsage ? react.createElement('span', null, t('pillCache') + ' ' + Math.round(avgCache) + '%') : null,
+			(shouldHideSt && stInfo && stInfo.avoidedTokens > 0) ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
+			(shouldHideSt && stInfo && stInfo.avoidedTokens > 0) ? react.createElement('span', { style: { color: '#22A06B', fontWeight: '600' } }, t('pillSaved') + ' ' + fmtTok(stInfo.avoidedTokens)) : null
 		)
 	);
 }
@@ -1169,7 +1222,7 @@ function apply(ctx) {
 			bar.setAttribute('data-plugin', PLUGIN_ID);
 			document.body.appendChild(bar);
 		}
-		syncSaveTokenStrip(!sharedPayload || !sharedPayload.config || sharedPayload.config.mergeSaveTokenPill !== false);
+		syncSaveTokenStrip(computeShouldHideSaveToken(sharedPayload && sharedPayload.config));
 		return function () {
 			syncSaveTokenStrip(false);
 			tag.remove();
@@ -1200,7 +1253,9 @@ function apply(ctx) {
 					name: 'conversation.composer.dock',
 					id: 'netease-red-telemetry',
 					order: 4,
-					label: function () { return t('nav'); }
+					label: function () { return t('nav'); },
+					locale: NS,
+					inject: function () { return { t: t }; }
 				}, ComposerTelemetryPill);
 			});
 		} catch (_) {}

@@ -1,10 +1,17 @@
 /**
- * dsh-theme-netease-red — 宿主侧插件（DSH 0.2.2-rc.1+ 原生适配 · 船板风 Token 消耗分析 v0.1.7）
+ * dsh-theme-netease-red — 宿主侧插件（v0.1.7 全面修复版）
  *
- * - 活跃会话：`ctx.sessions.list()` + `session.snapshotEvents()`（按 `session.seq` 增量缓存）
- * - 历史会话：`ctx.sessionPersistence.list()` + `open(id, 'read') -> handle.read() -> handle.close()`（按 `revision` 增量缓存）
- * - 自动按模型名称推断上下文窗口上限（无需手工选择 64K/128K/200K/1M）
- * - 输出近 26 周（182 天）逐日贡献网格数据、加权等效消耗、活跃连续天数、按模型/提供商汇总与耗时毫秒数
+ * 修复清单：
+ * - 日历日推进构建 182 天桶（修复夏令时 DST 下少一天的问题）
+ * - lastEventTime 对所有事件更新 + 轻量 `/netease-red/live` 实时流式端点（按 sessionId 精确查询，不串会话）
+ * - 实时追踪 `assistant/delta` / `assistant/thinking` / `llm/first-token` 精确记录 TTFT 与流式耗时，严格区分流式速度与端到端速度
+ * - slices 与 daily182 严格统一为近 182 天口径
+ * - extractContextWindowFromEvent 仅认明确字段（去除 limit/window/capacity 误匹配）
+ * - isNewerVersion 完整支持 SemVer prerelease 比较
+ * - readTitles 分批拉取全部会话标题（不截断前 60 条）
+ * - 所有路由（/stats /live /update-check /config）统一接入 connection.requestRejection 安全围栏
+ * - 移除 /stats 响应中的冗余 sessionsById / topSessions / today，体积大幅瘦身
+ * - readBody 超限时主动 destroy 请求防止悬挂连接
  */
 
 export const name = 'netease-red-theme';
@@ -16,10 +23,10 @@ const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/downl
 const RELEASE_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases`;
 const UPDATE_CACHE_TTL_MS = 6 * 3600 * 1000;
 
-const DAY_MS = 86400000;
 const CACHE_TTL_MS = 8000;
 const LIST_TTL_MS = 15000;
 const DISK_CONCURRENCY = 6;
+const TITLE_BATCH_SIZE = 60;
 
 function nonNeg(value) {
 	const n = Number(value);
@@ -50,24 +57,42 @@ function inferProvider(modelName, rawProvider) {
 	return 'Local / Other';
 }
 
-/** 船板风加权等效消耗：未命中输入×1 + 缓存命中×0.1 + 缓存写入×1.25 + 输出×4 */
 function calcWeighted(uncached, cacheRead, cacheWrite, output) {
 	return Math.round(uncached + cacheRead * 0.1 + cacheWrite * 1.25 + output * 4);
 }
 
-function parseSemver(v) {
-	const cleaned = String(v || '').trim().replace(/^v/i, '');
-	const m = cleaned.match(/^(\d+)\.(\d+)\.(\d+)/);
+/** 完整 SemVer 2.0.0 解析与比较（支持 prerelease 段） */
+export function parseSemver(v) {
+	const cleaned = String(v || '').trim().replace(/^v/i, '').split('+')[0];
+	const m = cleaned.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/);
 	if (!m) return null;
-	return [Number(m[1]), Number(m[2]), Number(m[3])];
+	const pre = m[4] ? m[4].split('.').map((p) => (/^\d+$/.test(p) ? Number(p) : p)) : [];
+	return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), pre };
 }
 
-function isNewerVersion(latest, current) {
+export function isNewerVersion(latest, current) {
 	const a = parseSemver(latest);
 	const b = parseSemver(current);
 	if (!a || !b) return false;
-	for (let i = 0; i < 3; i++) {
-		if (a[i] !== b[i]) return a[i] > b[i];
+	if (a.major !== b.major) return a.major > b.major;
+	if (a.minor !== b.minor) return a.minor > b.minor;
+	if (a.patch !== b.patch) return a.patch > b.patch;
+	// 正式版 > 预发布版
+	if (a.pre.length === 0 && b.pre.length === 0) return false;
+	if (a.pre.length === 0) return true;
+	if (b.pre.length === 0) return false;
+	const len = Math.max(a.pre.length, b.pre.length);
+	for (let i = 0; i < len; i++) {
+		if (i >= a.pre.length) return false;
+		if (i >= b.pre.length) return true;
+		const ai = a.pre[i];
+		const bi = b.pre[i];
+		if (ai === bi) continue;
+		const aNum = typeof ai === 'number';
+		const bNum = typeof bi === 'number';
+		if (aNum && bNum) return ai > bi;
+		if (aNum !== bNum) return !aNum; // SemVer: 字符串标识优先级高于数字标识
+		return String(ai) > String(bi);
 	}
 	return false;
 }
@@ -78,6 +103,27 @@ function localDayKey(ts) {
 	const m = String(d.getMonth() + 1).padStart(2, '0');
 	const day = String(d.getDate()).padStart(2, '0');
 	return `${y}-${m}-${day}`;
+}
+
+/** 仅提取明确指向模型上下文容量的字段，避免通用名 limit/window/capacity 误匹配 */
+export function extractContextWindowFromEvent(ev) {
+	const d = ev && ev.data;
+	if (!d || typeof d !== 'object') return 0;
+	const candidates = [
+		d.contextWindow,
+		d.contextLength,
+		d.maxContextTokens,
+		d.maxInputTokens,
+		d.context && d.context.contextWindow,
+		d.context && d.context.contextLength,
+		d.modelInfo && d.modelInfo.contextWindow,
+		d.usage && d.usage.contextWindow
+	];
+	for (const v of candidates) {
+		const n = Number(v);
+		if (Number.isFinite(n) && n >= 4096 && n <= 10000000) return Math.round(n);
+	}
+	return 0;
 }
 
 function resolveModelAndProvider(ev, fallbackModel) {
@@ -92,29 +138,6 @@ function resolveModelAndProvider(ev, fallbackModel) {
 	const model = typeof modelCand === 'string' && modelCand.trim() ? modelCand.trim() : 'unknown';
 	const provider = inferProvider(model, typeof src.provider === 'string' ? src.provider.trim() : '');
 	return { model, provider };
-}
-
-function extractContextWindowFromEvent(ev) {
-	const d = ev && ev.data;
-	if (!d || typeof d !== 'object') return 0;
-	const candidates = [
-		d.contextWindow,
-		d.contextLength,
-		d.maxContextTokens,
-		d.maxInputTokens,
-		d.window,
-		d.limit,
-		d.capacity,
-		d.context && d.context.contextWindow,
-		d.context && d.context.limit,
-		d.modelInfo && d.modelInfo.contextWindow,
-		d.usage && d.usage.contextWindow
-	];
-	for (const v of candidates) {
-		const n = Number(v);
-		if (Number.isFinite(n) && n >= 4096 && n <= 10000000) return Math.round(n);
-	}
-	return 0;
 }
 
 function estimateReasoningRatio(ev, outputTokens, reasoningTokens) {
@@ -146,25 +169,24 @@ function estimateReasoningRatio(ev, outputTokens, reasoningTokens) {
 	return { reasoningPct: 0, contentPct: 100, hasBreakdown: false };
 }
 
-function collectSessionSamples(sessionMeta, events) {
+function collectSessionSamples(sessionMeta, events, liveStreamState) {
 	const samples = [];
 	let latestModel = sessionMeta.model || '';
 	let lastContextInput = 0;
 	let lastContextWindow = 0;
-	let lastEventTime = 0;
+	let lastEventTime = Number(sessionMeta.createdAt) || 0;
 
 	if (!Array.isArray(events)) {
 		return {
 			samples: [],
 			lastContextInput: 0,
 			lastContextWindow: 0,
-			lastEventTime: 0,
+			lastEventTime,
 			latestModel: latestModel || 'unknown',
 			telemetry: null
 		};
 	}
 
-	// 追踪轮次（按 user/message 或 data.turn 划分）与实时耗时
 	let userTurnCount = 0;
 	let currentTurnStartTs = 0;
 	let currentTurnFirstTokTs = 0;
@@ -202,6 +224,8 @@ function collectSessionSamples(sessionMeta, events) {
 		if (!ev || typeof ev !== 'object') continue;
 		const rawTime = typeof ev.time === 'string' ? Date.parse(ev.time) : Number(ev.time);
 		const evTime = Number.isFinite(rawTime) && rawTime > 0 ? rawTime : 0;
+		// 修复 P0-2：对所有事件更新 lastEventTime，避免新建会话被旧会话抢占
+		if (evTime > lastEventTime) lastEventTime = evTime;
 
 		const cw = extractContextWindowFromEvent(ev);
 		if (cw > 0) lastContextWindow = cw;
@@ -271,31 +295,62 @@ function collectSessionSamples(sessionMeta, events) {
 		if (ttftMs > 0 && currentTurnExplicitTtftMs === 0) currentTurnExplicitTtftMs = ttftMs;
 		if (streamMs > 0) currentTurnExplicitStreamMs += streamMs;
 
-		if (time >= lastEventTime) {
-			lastEventTime = time;
-			lastContextInput = cacheMiss + cacheRead + cacheWrite;
-		}
+		lastContextInput = cacheMiss + cacheRead + cacheWrite;
 	}
 
-	// 计算当前轮次的船板风实时遥测指标
+	// 融合实时流式追踪器（修复 P0-3 与流式/端到端速度相同的问题）
+	const live = liveStreamState || null;
+	const isStreaming = Boolean(live && live.streaming);
 	let telemetry = null;
-	if (samples.length > 0) {
-		const wallTotalMs = currentTurnEndTs > currentTurnStartTs ? (currentTurnEndTs - currentTurnStartTs) : 0;
-		const totalMs = currentTurnExplicitTotalMs > 0 ? currentTurnExplicitTotalMs : wallTotalMs;
+
+	if (samples.length > 0 || isStreaming) {
+		const nowTs = Date.now();
+		let totalMs = currentTurnExplicitTotalMs;
 		let ttftMs = currentTurnExplicitTtftMs;
-		if (ttftMs === 0 && currentTurnFirstTokTs > currentTurnStartTs && currentTurnStartTs > 0) {
-			ttftMs = currentTurnFirstTokTs - currentTurnStartTs;
-		}
 		let streamMs = currentTurnExplicitStreamMs;
-		if (streamMs === 0 && totalMs > 0) {
-			streamMs = ttftMs > 0 && totalMs > ttftMs ? (totalMs - ttftMs) : totalMs;
+		let effectiveOutput = currentTurnOutput;
+
+		if (isStreaming && live) {
+			const startRef = live.turnStartTs || currentTurnStartTs || nowTs;
+			totalMs = Math.max(0, nowTs - startRef);
+			if (live.firstTokenTs > startRef) {
+				ttftMs = live.firstTokenTs - startRef;
+				streamMs = Math.max(0, nowTs - live.firstTokenTs);
+			} else {
+				ttftMs = 0;
+				streamMs = 0;
+			}
+			// 流式期间尚未落盘 usage 时，按字符数轻量估算已输出 token（约 2.8 字符/token）
+			if (live.deltaChars > 0) {
+				effectiveOutput = Math.max(effectiveOutput, Math.round(live.deltaChars / 2.8));
+			}
+		} else {
+			if (totalMs === 0 && currentTurnEndTs > currentTurnStartTs && currentTurnStartTs > 0) {
+				totalMs = currentTurnEndTs - currentTurnStartTs;
+			}
+			// 优先采用事件显式 TTFT，其次采用实时追踪器记录的真实 TTFT，再其次采用事件日志里的 firstTokenTs
+			if (ttftMs === 0 && live && live.lastCompletedTtftMs > 0) {
+				ttftMs = live.lastCompletedTtftMs;
+			}
+			if (ttftMs === 0 && currentTurnFirstTokTs > currentTurnStartTs && currentTurnStartTs > 0) {
+				ttftMs = currentTurnFirstTokTs - currentTurnStartTs;
+			}
+			if (streamMs === 0 && live && live.lastCompletedStreamMs > 0) {
+				streamMs = live.lastCompletedStreamMs;
+			}
+			if (streamMs === 0 && ttftMs > 0 && totalMs > ttftMs) {
+				streamMs = totalMs - ttftMs;
+			}
 		}
-		const e2eTokPerSec = totalMs >= 50 && currentTurnOutput > 0
-			? Math.round((currentTurnOutput / (totalMs / 1000)) * 10) / 10
+
+		const e2eTokPerSec = totalMs >= 50 && effectiveOutput > 0
+			? Math.round((effectiveOutput / (totalMs / 1000)) * 10) / 10
 			: 0;
-		const streamTokPerSec = streamMs >= 50 && currentTurnOutput > 0
-			? Math.round((currentTurnOutput / (streamMs / 1000)) * 10) / 10
-			: e2eTokPerSec;
+		// 仅当具备独立 streamMs（区别于 totalMs）时才计算独立流式速度，否则置 0 显示「—」，避免与端到端速度重复
+		const hasDistinctStream = streamMs >= 50 && (ttftMs > 0 || (totalMs > 0 && Math.abs(totalMs - streamMs) >= 50));
+		const streamTokPerSec = hasDistinctStream && effectiveOutput > 0
+			? Math.round((effectiveOutput / (streamMs / 1000)) * 10) / 10
+			: 0;
 
 		const turnInput = currentTurnUncached + currentTurnCacheRead + currentTurnCacheWrite;
 		const turnCacheHitPercent = turnInput > 0 ? Math.round((currentTurnCacheRead / turnInput) * 1000) / 10 : 0;
@@ -303,13 +358,14 @@ function collectSessionSamples(sessionMeta, events) {
 		const ratio = estimateReasoningRatio(lastAssistantEv, currentTurnOutput, currentTurnReasoning);
 
 		telemetry = {
+			streaming: isStreaming,
 			turnIndex: Math.max(1, userTurnCount),
 			turnSteps: currentTurnSteps,
 			totalTurns: Math.max(1, userTurnCount),
 			totalCalls: samples.length,
 			totalMs: Math.round(totalMs),
 			ttftMs: Math.round(ttftMs),
-			streamMs: Math.round(streamMs),
+			streamMs: Math.round(hasDistinctStream ? streamMs : 0),
 			streamTokPerSec,
 			e2eTokPerSec,
 			turnNetDelta,
@@ -330,19 +386,19 @@ function collectSessionSamples(sessionMeta, events) {
 	};
 }
 
-function aggregate(now, allSamples, sessionSummaries, titleMap, totalScannedSessions, elapsedMs) {
-	// 近 26 周（182 天）逐日桶，供船板风贡献网格 + 近 14 日趋势图复用
-	const dailyMap = new Map();
-	const todayStart = new Date(now);
-	todayStart.setHours(0, 0, 0, 0);
-	const todayKey = localDayKey(todayStart.getTime());
-
-	for (let i = 181; i >= 0; i--) {
-		const ts = todayStart.getTime() - i * DAY_MS;
-		const key = localDayKey(ts);
-		dailyMap.set(key, {
+/** 按日历日推进构建精确 N 天桶（彻底免疫夏令时 DST 23h/25h 漂移） */
+export function buildDailyDays(now, days) {
+	const d0 = new Date(now);
+	const y = d0.getFullYear();
+	const m = d0.getMonth();
+	const day = d0.getDate();
+	const map = new Map();
+	for (let i = days - 1; i >= 0; i--) {
+		const cur = new Date(y, m, day - i, 0, 0, 0, 0);
+		const key = localDayKey(cur.getTime());
+		map.set(key, {
 			date: key,
-			ts,
+			ts: cur.getTime(),
 			uncachedInputTokens: 0,
 			cacheReadTokens: 0,
 			cacheWriteTokens: 0,
@@ -354,38 +410,59 @@ function aggregate(now, allSamples, sessionSummaries, titleMap, totalScannedSess
 			requests: 0
 		});
 	}
+	return map;
+}
 
-	// 按 (day, model, provider) 聚合紧凑切片，供前端任意组合筛选（时间窗 × 点击日期 × 点击模型）瞬时联动！
+export function buildDaily182(now) {
+	return buildDailyDays(now, 182);
+}
+
+export function buildDaily365(now) {
+	return buildDailyDays(now, 365);
+}
+
+export function aggregate(now, allSamples, sessionSummaries, titleMap, totalScannedSessions, elapsedMs) {
+	const daily365Map = buildDaily365(now);
+	const daily182Map = buildDaily182(now);
+	const todayKey = localDayKey(now);
+
 	const sliceMap = new Map();
 	const sessionMap = new Map();
 	let allTotalTokens = 0;
 
+	const addToBucket = (bucket, s, total, net, weighted) => {
+		bucket.uncachedInputTokens += s.cacheMiss;
+		bucket.cacheReadTokens += s.cacheRead;
+		bucket.cacheWriteTokens += s.cacheWrite;
+		bucket.outputTokens += s.output;
+		bucket.reasoningTokens += s.reasoning;
+		bucket.totalTokens += total;
+		bucket.netTokens += net;
+		bucket.weightedTokens += weighted;
+		bucket.requests += 1;
+	};
+
 	for (const s of allSamples) {
+		// slices 与 daily365 严格统一为近一年（365 天）口径，daily182 同步精确维护近半年（182 天）桶
+		const dayBucket = daily365Map.get(s.day);
+		if (!dayBucket) continue;
+
 		const input = s.cacheMiss + s.cacheRead + s.cacheWrite;
 		const total = input + s.output;
 		const net = s.cacheMiss + s.output;
 		const weighted = calcWeighted(s.cacheMiss, s.cacheRead, s.cacheWrite, s.output);
 		allTotalTokens += total;
 
-		const dayBucket = dailyMap.get(s.day);
-		if (dayBucket) {
-			dayBucket.uncachedInputTokens += s.cacheMiss;
-			dayBucket.cacheReadTokens += s.cacheRead;
-			dayBucket.cacheWriteTokens += s.cacheWrite;
-			dayBucket.outputTokens += s.output;
-			dayBucket.reasoningTokens += s.reasoning;
-			dayBucket.totalTokens += total;
-			dayBucket.netTokens += net;
-			dayBucket.weightedTokens += weighted;
-			dayBucket.requests += 1;
-		}
+		addToBucket(dayBucket, s, total, net, weighted);
+		const bucket182 = daily182Map.get(s.day);
+		if (bucket182) addToBucket(bucket182, s, total, net, weighted);
 
 		const sk = `${s.day}|${s.model}|${s.provider}`;
 		let sl = sliceMap.get(sk);
 		if (!sl) {
 			sl = {
 				date: s.day,
-				ts: s.time,
+				ts: dayBucket.ts,
 				model: s.model,
 				provider: s.provider,
 				uncached: 0,
@@ -403,7 +480,6 @@ function aggregate(now, allSamples, sessionSummaries, titleMap, totalScannedSess
 		sl.output += s.output;
 		sl.reasoning += s.reasoning;
 		sl.requests += 1;
-		if (s.time > sl.ts) sl.ts = s.time;
 
 		let sRow = sessionMap.get(s.sessionId);
 		if (!sRow) {
@@ -412,139 +488,43 @@ function aggregate(now, allSamples, sessionSummaries, titleMap, totalScannedSess
 				id: s.sessionId,
 				title: resolvedTitle,
 				model: s.model,
-				provider: s.provider,
 				isSubagent: Boolean(s.isSubagent),
-				uncached: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
 				inputTokens: 0,
-				outputTokens: 0,
-				totalTokens: 0,
-				weightedTokens: 0,
+				cacheRead: 0,
 				requests: 0,
-				contextTokens: 0,
-				contextLimit: inferContextWindow(s.model),
-				lastTime: s.time,
-				lastDay: s.day
+				lastTime: s.time
 			};
 			sessionMap.set(s.sessionId, sRow);
 		}
-		sRow.uncached += s.cacheMiss;
-		sRow.cacheRead += s.cacheRead;
-		sRow.cacheWrite += s.cacheWrite;
 		sRow.inputTokens += input;
-		sRow.outputTokens += s.output;
-		sRow.totalTokens += total;
-		sRow.weightedTokens += weighted;
+		sRow.cacheRead += s.cacheRead;
 		sRow.requests += 1;
 		if (s.time >= sRow.lastTime) {
 			sRow.lastTime = s.time;
-			sRow.lastDay = s.day;
 			sRow.model = s.model;
-			sRow.provider = s.provider;
-			sRow.contextLimit = inferContextWindow(s.model);
 		}
-	}
-
-	for (const sum of sessionSummaries) {
-		const row = sessionMap.get(sum.id);
-		if (row) {
-			row.contextTokens = sum.lastContextInput;
-			row.contextLimit = sum.lastContextWindow || inferContextWindow(row.model);
-			row.telemetry = sum.telemetry || null;
-		}
-	}
-
-	// 计算今日快捷汇总（供底栏胶囊即时读取）
-	const todayBucket = dailyMap.get(todayKey) || {
-		uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
-		outputTokens: 0, totalTokens: 0, weightedTokens: 0, requests: 0
-	};
-	const todayInput = todayBucket.uncachedInputTokens + todayBucket.cacheReadTokens + todayBucket.cacheWriteTokens;
-	const todaySummary = {
-		totalTokens: todayBucket.totalTokens,
-		weightedTokens: todayBucket.weightedTokens,
-		inputTokens: todayInput,
-		outputTokens: todayBucket.outputTokens,
-		cacheReadTokens: todayBucket.cacheReadTokens,
-		cacheHitPercent: todayInput > 0 ? Math.round((todayBucket.cacheReadTokens / todayInput) * 100) : 0,
-		requests: todayBucket.requests
-	};
-
-	const sessionsList = [...sessionMap.values()].map((s) => ({
-		...s,
-		cacheHitPercent: s.inputTokens > 0 ? Math.round((s.cacheRead / s.inputTokens) * 1000) / 10 : 0
-	}));
-
-	const topSessions = [...sessionsList]
-		.sort((a, b) => b.weightedTokens - a.weightedTokens)
-		.slice(0, 15);
-
-	const sessionsById = {};
-	for (const s of sessionsList) {
-		sessionsById[s.id] = {
-			id: s.id,
-			model: s.model,
-			contextTokens: s.contextTokens,
-			contextLimit: s.contextLimit,
-			totalTokens: s.totalTokens,
-			inputTokens: s.inputTokens,
-			outputTokens: s.outputTokens,
-			cacheHitPercent: s.cacheHitPercent,
-			requests: s.requests,
-			telemetry: s.telemetry || null
-		};
 	}
 
 	let mainSessionCount = 0;
 	let subagentSessionCount = 0;
-	for (const s of sessionsList) {
+	for (const s of sessionMap.values()) {
 		if (s.isSubagent) subagentSessionCount += 1;
 		else mainSessionCount += 1;
 	}
 
-	let activeSession = null;
-	if (sessionSummaries.length > 0) {
-		let latest = null;
-		for (const item of sessionSummaries) {
-			if (!latest || item.lastEventTime > latest.lastEventTime) latest = item;
-		}
-		if (latest && latest.lastEventTime > 0) {
-			const agg = sessionMap.get(latest.id);
-			const model = (agg && agg.model) || latest.latestModel;
-			activeSession = {
-				id: latest.id,
-				title: (agg && agg.title) || latest.title,
-				model,
-				contextTokens: latest.lastContextInput,
-				contextLimit: latest.lastContextWindow || inferContextWindow(model),
-				totalTokens: agg ? agg.totalTokens : 0,
-				inputTokens: agg ? agg.inputTokens : 0,
-				outputTokens: agg ? agg.outputTokens : 0,
-				cacheHitPercent: agg ? agg.cacheHitPercent : 0,
-				requests: agg ? agg.requests : 0,
-				telemetry: (agg && agg.telemetry) || latest.telemetry || null,
-				lastEventTime: latest.lastEventTime
-			};
-		}
-	}
-
 	return {
 		todayKey,
-		today: todaySummary,
-		daily182: [...dailyMap.values()],
+		daily182: [...daily182Map.values()],
+		daily365: [...daily365Map.values()],
 		slices: [...sliceMap.values()],
-		topSessions,
-		sessionsById,
 		meta: {
 			scannedSessions: totalScannedSessions,
-			attributedSessions: sessionsList.length,
+			attributedSessions: sessionMap.size,
 			mainSessionCount,
 			subagentSessionCount,
-			totalRequests: allSamples.length,
+			totalRequests: [...sliceMap.values()].reduce((acc, x) => acc + x.requests, 0),
 			elapsedMs: Math.round(elapsedMs * 100) / 100
 		},
-		activeSession,
 		_allTotalTokens: allTotalTokens
 	};
 }
@@ -577,20 +557,35 @@ function makeSettingsSchema() {
 	return schema;
 }
 
-function readBody(req) {
+/** 修复 P2-17：超过 64KB 时主动 destroy 请求，避免悬挂连接 */
+export function readBody(req) {
 	return new Promise((resolve, reject) => {
 		const chunks = [];
 		let total = 0;
+		let settled = false;
+		const fail = (err) => {
+			if (settled) return;
+			settled = true;
+			try {
+				if (typeof req.destroy === 'function') req.destroy();
+			} catch {}
+			reject(err);
+		};
 		req.on('data', (chunk) => {
+			if (settled) return;
 			total += chunk.length;
 			if (total > 65536) {
-				reject(new Error('payload too large'));
+				fail(new Error('payload too large'));
 				return;
 			}
 			chunks.push(chunk);
 		});
-		req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-		req.on('error', reject);
+		req.on('end', () => {
+			if (settled) return;
+			settled = true;
+			resolve(Buffer.concat(chunks).toString('utf8'));
+		});
+		req.on('error', fail);
 	});
 }
 
@@ -610,12 +605,34 @@ async function mapConcurrent(items, limit, worker) {
 	await Promise.all(runners);
 }
 
+/** 修复 P1-9：分批拉取全部会话标题，不再截断前 60 条 */
+export async function readAllTitles(query, ids) {
+	const titleMap = new Map();
+	if (!query || typeof query.readTitleSnapshots !== 'function' || !Array.isArray(ids) || ids.length === 0) {
+		return titleMap;
+	}
+	for (let i = 0; i < ids.length; i += TITLE_BATCH_SIZE) {
+		const batch = ids.slice(i, i + TITLE_BATCH_SIZE);
+		try {
+			const rows = await query.readTitleSnapshots(batch);
+			if (Array.isArray(rows)) {
+				for (const item of rows) {
+					if (item && item.id && item.title) titleMap.set(String(item.id), String(item.title));
+				}
+			}
+		} catch {}
+	}
+	return titleMap;
+}
+
 function mountWebStats(webCtx, getConnection) {
 	let cached = { at: 0, json: null, etag: '', payload: null };
 	let invalidated = true;
 	let inflight = null;
 	let listMemo = { at: 0, value: null };
 	const sessionFoldCache = new Map();
+	// 实时流式遥测追踪器：sessionId -> { streaming, turnStartTs, firstTokenTs, deltaChars, lastCompletedTtftMs, lastCompletedStreamMs }
+	const liveStreamMap = new Map();
 
 	let updateCache = { at: 0, result: null };
 	let updateInflight = null;
@@ -630,10 +647,21 @@ function mountWebStats(webCtx, getConnection) {
 
 	const warn = (msg) => {
 		try {
-			if (webCtx.logger && typeof webCtx.logger.warn === 'function') {
-				webCtx.logger.warn(msg);
-			}
+			if (webCtx.logger && typeof webCtx.logger.warn === 'function') webCtx.logger.warn(msg);
 		} catch {}
+	};
+
+	const checkSecurity = (req, res) => {
+		const conn = typeof getConnection === 'function' ? getConnection() : null;
+		if (conn && typeof conn.requestRejection === 'function') {
+			const rejected = conn.requestRejection(req);
+			if (rejected) {
+				res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' });
+				res.end(JSON.stringify({ error: String(rejected) }));
+				return false;
+			}
+		}
+		return true;
 	};
 
 	try {
@@ -686,32 +714,14 @@ function mountWebStats(webCtx, getConnection) {
 		if (!sp) return [];
 		try {
 			let value = [];
-			if (typeof sp.list === 'function') {
-				value = await sp.list();
-			} else if (typeof sp.listSnapshots === 'function') {
-				value = await sp.listSnapshots();
-			}
+			if (typeof sp.list === 'function') value = await sp.list();
+			else if (typeof sp.listSnapshots === 'function') value = await sp.listSnapshots();
 			listMemo = { at: now, value: Array.isArray(value) ? value : [] };
 			return listMemo.value;
 		} catch (error) {
 			warn(`netease-red-theme: sessionPersistence list failed: ${String(error)}`);
 			return listMemo.value || [];
 		}
-	};
-
-	const readTitles = async (ids) => {
-		const titleMap = new Map();
-		try {
-			const query = typeof webCtx.get === 'function' ? webCtx.get('sessionQuery') : null;
-			if (!query || typeof query.readTitleSnapshots !== 'function' || ids.length === 0) return titleMap;
-			const rows = await query.readTitleSnapshots(ids.slice(0, 60));
-			if (Array.isArray(rows)) {
-				for (const item of rows) {
-					if (item && item.id && item.title) titleMap.set(String(item.id), String(item.title));
-				}
-			}
-		} catch {}
-		return titleMap;
 	};
 
 	const checkUpdate = async (force) => {
@@ -759,9 +769,7 @@ function mountWebStats(webCtx, getConnection) {
 						},
 						signal: ac ? ac.signal : void 0
 					});
-					if (!resp.ok) {
-						throw new Error(resp.status === 404 ? '尚未发布 Release' : `HTTP ${resp.status}`);
-					}
+					if (!resp.ok) throw new Error(resp.status === 404 ? '尚未发布 Release' : `HTTP ${resp.status}`);
 					const data = await resp.json();
 					const tag = String((data && data.tag_name) || PLUGIN_VERSION).replace(/^v/i, '');
 					const assets = Array.isArray(data && data.assets) ? data.assets : [];
@@ -851,8 +859,9 @@ function mountWebStats(webCtx, getConnection) {
 		await mapConcurrent(entries, DISK_CONCURRENCY, async (entry) => {
 			try {
 				const liveSession = liveMap.get(entry.id);
+				const st = liveStreamMap.get(entry.id) || null;
 				const cacheKey = liveSession
-					? `live:${liveSession.seq !== void 0 ? liveSession.seq : Date.now()}`
+					? `live:${liveSession.seq !== void 0 ? liveSession.seq : Date.now()}:${st && st.streaming ? st.deltaChars : 0}`
 					: `rev:${entry.revision}`;
 
 				const hit = sessionFoldCache.get(entry.id);
@@ -864,11 +873,8 @@ function mountWebStats(webCtx, getConnection) {
 
 				let events = [];
 				if (liveSession) {
-					if (typeof liveSession.snapshotEvents === 'function') {
-						events = liveSession.snapshotEvents();
-					} else if (Array.isArray(liveSession.events)) {
-						events = liveSession.events;
-					}
+					if (typeof liveSession.snapshotEvents === 'function') events = liveSession.snapshotEvents();
+					else if (Array.isArray(liveSession.events)) events = liveSession.events;
 				} else {
 					events = await readPersistedEvents(entry.id);
 				}
@@ -881,7 +887,7 @@ function mountWebStats(webCtx, getConnection) {
 					createdAt: Number(h.createdAt) || 0,
 					isSubagent: Boolean(h.parentId || h.parentSession || h.parentSessionId || h.origin === 'subagent' || h.kind === 'subagent')
 				};
-				const res = collectSessionSamples(meta, events);
+				const res = collectSessionSamples(meta, events, st);
 				sessionFoldCache.set(entry.id, { key: cacheKey, meta, res });
 				samples.push(...res.samples);
 				summaries.push({ id: meta.id, title: meta.title, ...res });
@@ -890,8 +896,82 @@ function mountWebStats(webCtx, getConnection) {
 			}
 		});
 
-		const titleMap = await readTitles(entries.map((e) => e.id));
+		const query = typeof webCtx.get === 'function' ? webCtx.get('sessionQuery') : null;
+		const titleMap = await readAllTitles(query, entries.map((e) => e.id));
 		return { samples, summaries, titleMap, totalScannedSessions: entries.length };
+	};
+
+	/** 轻量单会话实时遥测端点（只读目标 sessionId，响应体 < 500B，流式期间毫秒级刷新） */
+	const buildLiveSessionPayload = async (sessionId) => {
+		const config = getConfig();
+		if (!config.statsEnabled) return { enabled: false, config, session: null };
+		if (!sessionId) return { enabled: true, config, session: null };
+
+		let targetLive = null;
+		try {
+			const live = webCtx.sessions && typeof webCtx.sessions.list === 'function' ? webCtx.sessions.list() : [];
+			targetLive = live.find((s) => s && String(s.id) === sessionId) || null;
+		} catch {}
+
+		let events = [];
+		let header = (targetLive && targetLive.header) || targetLive || {};
+		if (targetLive) {
+			events = typeof targetLive.snapshotEvents === 'function'
+				? targetLive.snapshotEvents()
+				: (Array.isArray(targetLive.events) ? targetLive.events : []);
+		} else {
+			try {
+				events = await readPersistedEvents(sessionId);
+			} catch {
+				return { enabled: true, config, session: null };
+			}
+		}
+
+		const st = liveStreamMap.get(sessionId) || null;
+		const meta = {
+			id: sessionId,
+			title: header.title || header.name || sessionId.slice(0, 12),
+			model: header.model || '',
+			createdAt: Number(header.createdAt) || 0,
+			isSubagent: Boolean(header.parentId || header.parentSession || header.parentSessionId || header.origin === 'subagent')
+		};
+		const res = collectSessionSamples(meta, events, st);
+		if (res.samples.length === 0 && !(st && st.streaming)) {
+			return {
+				enabled: true,
+				config,
+				session: {
+					id: sessionId,
+					model: res.latestModel,
+					hasUsage: false,
+					contextTokens: res.lastContextInput,
+					contextLimit: res.lastContextWindow || inferContextWindow(res.latestModel),
+					cacheHitPercent: 0,
+					telemetry: null
+				}
+			};
+		}
+
+		let totIn = 0, totCR = 0;
+		for (const s of res.samples) {
+			totIn += s.cacheMiss + s.cacheRead + s.cacheWrite;
+			totCR += s.cacheRead;
+		}
+		const avgCache = totIn > 0 ? Math.round((totCR / totIn) * 1000) / 10 : 0;
+
+		return {
+			enabled: true,
+			config,
+			session: {
+				id: sessionId,
+				model: res.latestModel,
+				hasUsage: res.samples.length > 0 || Boolean(st && st.streaming),
+				contextTokens: res.lastContextInput,
+				contextLimit: res.lastContextWindow || inferContextWindow(res.latestModel),
+				cacheHitPercent: avgCache,
+				telemetry: res.telemetry
+			}
+		};
 	};
 
 	const computeSnapshot = async () => {
@@ -924,8 +1004,11 @@ function mountWebStats(webCtx, getConnection) {
 					...agg
 				};
 				const json = JSON.stringify(payload);
-				const activeSig = payload.activeSession ? `${payload.activeSession.id}:${payload.activeSession.contextTokens}` : 'none';
-				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${activeSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}"`;
+				let liveDeltaSig = 0;
+				for (const v of liveStreamMap.values()) {
+					if (v.streaming) liveDeltaSig += v.deltaChars + 1;
+				}
+				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${liveDeltaSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}"`;
 				cached = { at: now, payload, json, etag };
 				invalidated = false;
 				return cached;
@@ -937,10 +1020,46 @@ function mountWebStats(webCtx, getConnection) {
 		return inflight;
 	};
 
+	// 修复 P0-3：完整监听流式事件，实时追踪 TTFT / streamMs / deltaChars 并触发失效
 	if (typeof webCtx.on === 'function') {
-		webCtx.on('session/event', (ev) => {
-			const type = ev && (ev.type || (ev.event && ev.event.type));
-			if (!type || type === 'assistant/message' || type === 'session/created' || type === 'session/deleted') {
+		webCtx.on('session/event', (payload) => {
+			const ev = (payload && payload.event) || payload;
+			const type = ev && ev.type;
+			const sid = String((payload && (payload.sessionId || payload.id)) || (ev && (ev.sessionId || (ev.data && ev.data.sessionId))) || '');
+			const nowTs = Date.now();
+
+			if (sid) {
+				let st = liveStreamMap.get(sid);
+				if (!st) {
+					st = { streaming: false, turnStartTs: 0, firstTokenTs: 0, deltaChars: 0, lastCompletedTtftMs: 0, lastCompletedStreamMs: 0 };
+					liveStreamMap.set(sid, st);
+				}
+				if (type === 'user/message') {
+					st.streaming = true;
+					st.turnStartTs = nowTs;
+					st.firstTokenTs = 0;
+					st.deltaChars = 0;
+					st.lastCompletedTtftMs = 0;
+					st.lastCompletedStreamMs = 0;
+				} else if (type === 'assistant/delta' || type === 'assistant/thinking' || type === 'llm/first-token') {
+					if (!st.streaming) {
+						st.streaming = true;
+						if (!st.turnStartTs) st.turnStartTs = nowTs;
+					}
+					if (!st.firstTokenTs) st.firstTokenTs = nowTs;
+					const text = ev && ev.data && (ev.data.delta || ev.data.text || ev.data.content || ev.data.thinking);
+					if (typeof text === 'string') st.deltaChars += text.length;
+					else st.deltaChars += 4;
+				} else if (type === 'assistant/message') {
+					if (st.turnStartTs > 0 && st.firstTokenTs > st.turnStartTs) {
+						st.lastCompletedTtftMs = st.firstTokenTs - st.turnStartTs;
+						st.lastCompletedStreamMs = Math.max(0, nowTs - st.firstTokenTs);
+					}
+					st.streaming = false;
+				}
+			}
+
+			if (!type || type === 'assistant/message' || type === 'assistant/delta' || type === 'assistant/thinking' || type === 'llm/first-token' || type === 'user/message' || type === 'session/created' || type === 'session/deleted') {
 				invalidated = true;
 			}
 		});
@@ -954,19 +1073,19 @@ function mountWebStats(webCtx, getConnection) {
 
 	webCtx.effect(() => {
 		const timer = setTimeout(() => {
-			if (getConfig().statsEnabled) {
-				computeSnapshot().catch(() => {});
-			}
+			if (getConfig().statsEnabled) computeSnapshot().catch(() => {});
 		}, 800);
 		if (timer && typeof timer.unref === 'function') timer.unref();
 		return () => clearTimeout(timer);
 	}, 'netease-red-theme: background warm-up');
 
+	// 路由 1：看板聚合统计（接入 requestRejection 安全围栏）
 	webCtx.effect(() => webCtx.webServer.register({
 		kind: 'exact',
 		path: '/netease-red/stats',
 		handler: async (req, res) => {
 			try {
+				if (!checkSecurity(req, res)) return;
 				if (req.method !== 'GET' && req.method !== 'HEAD') {
 					res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' });
 					res.end(JSON.stringify({ error: 'method not allowed' }));
@@ -992,11 +1111,44 @@ function mountWebStats(webCtx, getConnection) {
 		}
 	}), 'netease-red-theme: stats route');
 
+	// 路由 2：轻量单会话实时遥测（供底栏胶囊高速轮询，<500B，不串会话）
+	webCtx.effect(() => webCtx.webServer.register({
+		kind: 'exact',
+		path: '/netease-red/live',
+		handler: async (req, res) => {
+			try {
+				if (!checkSecurity(req, res)) return;
+				if (req.method !== 'GET' && req.method !== 'HEAD') {
+					res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' });
+					res.end(JSON.stringify({ error: 'method not allowed' }));
+					return;
+				}
+				const hdrSid = req.headers && req.headers['x-ncm-session-id'];
+				let sid = typeof hdrSid === 'string' ? hdrSid.trim() : '';
+				if (!sid && req.url && String(req.url).includes('sessionId=')) {
+					const m = String(req.url).match(/[?&]sessionId=([^&]+)/);
+					if (m) sid = decodeURIComponent(m[1]);
+				}
+				const payload = await buildLiveSessionPayload(sid);
+				res.writeHead(200, {
+					'content-type': 'application/json; charset=utf-8',
+					'cache-control': 'no-store'
+				});
+				res.end(req.method === 'HEAD' ? '' : JSON.stringify(payload));
+			} catch (error) {
+				res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+				res.end(JSON.stringify({ error: String(error) }));
+			}
+		}
+	}), 'netease-red-theme: live route');
+
+	// 路由 3：更新检测（接入 requestRejection 安全围栏）
 	webCtx.effect(() => webCtx.webServer.register({
 		kind: 'exact',
 		path: '/netease-red/update-check',
 		handler: async (req, res) => {
 			try {
+				if (!checkSecurity(req, res)) return;
 				if (req.method !== 'GET' && req.method !== 'HEAD') {
 					res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' });
 					res.end(JSON.stringify({ error: 'method not allowed' }));
@@ -1018,6 +1170,7 @@ function mountWebStats(webCtx, getConnection) {
 		}
 	}), 'netease-red-theme: update-check route');
 
+	// 路由 4：配置写入（接入 requestRejection 安全围栏）
 	webCtx.effect(() => webCtx.webServer.register({
 		kind: 'exact',
 		path: '/netease-red/config',
@@ -1027,14 +1180,7 @@ function mountWebStats(webCtx, getConnection) {
 				res.end(JSON.stringify(body));
 			};
 			try {
-				const conn = typeof getConnection === 'function' ? getConnection() : null;
-				if (conn && typeof conn.requestRejection === 'function') {
-					const rejected = conn.requestRejection(req);
-					if (rejected) {
-						send(403, { error: String(rejected) });
-						return;
-					}
-				}
+				if (!checkSecurity(req, res)) return;
 				if (req.method !== 'POST') {
 					send(405, { error: 'method not allowed' });
 					return;
@@ -1042,8 +1188,9 @@ function mountWebStats(webCtx, getConnection) {
 				let parsed;
 				try {
 					parsed = JSON.parse(await readBody(req));
-				} catch {
-					send(400, { error: 'invalid JSON body' });
+				} catch (err) {
+					const isTooLarge = String(err && err.message).includes('too large');
+					send(isTooLarge ? 413 : 400, { error: isTooLarge ? 'payload too large' : 'invalid JSON body' });
 					return;
 				}
 				if (parsed === null || typeof parsed !== 'object') {

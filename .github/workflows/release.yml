@@ -24,6 +24,11 @@ jobs:
       - name: Build & Verify
         run: npm test
 
+      - name: Build & Verify (DST timezone)
+        run: npm test
+        env:
+          TZ: America/New_York
+
       - name: Pack Tarball
         run: |
           npm pack

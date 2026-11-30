@@ -2,7 +2,7 @@
   "name": "dsh-theme-netease-red",
   "version": "0.1.7",
   "type": "module",
-  "description": "DeepSeek Harness 网易云音乐标准红主题插件（双模式深浅色 + 反重力船板风格 Token 统计胶囊与设置看板，适配 Windows 11 与 DSH 0.2.2-rc.1+）",
+  "description": "DeepSeek Harness 网易云音乐标准红主题插件（双模式深浅色 + 反重力船板风格 Token 消耗分析与底栏实时遥测，适配 Windows 11 与 DSH 0.2.2-rc.1+）",
   "keywords": [
     "deepseek-harness",
     "dsh",
@@ -36,7 +36,7 @@
   },
   "engines": {
     "node": ">=20.9.0",
-    "dsh": "0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || >=0.2.2-rc.1"
+    "dsh": ">=0.2.2-rc.1 || >=0.2.2-0 || >=0.2.3-0 || >=0.2.4-0 || >=0.3.0-0 || >=1.0.0-0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.0-alpha.0",
@@ -48,7 +48,7 @@
   },
   "dsh": {
     "compatibility": {
-      "dsh": "0.2.2-rc.1 || 0.2.2-rc.2 || 0.2.2-rc.3 || 0.2.2-rc.4 || 0.2.2-rc.5 || 0.2.3-alpha.1 || 0.2.3-alpha.2 || 0.2.3-alpha.3 || >=0.2.2-rc.1",
+      "dsh": ">=0.2.2-rc.1 || >=0.2.2-0 || >=0.2.3-0 || >=0.2.4-0 || >=0.3.0-0 || >=1.0.0-0",
       "dshReleases": {
         "0.2.2-rc.1": "compatible",
         "0.2.2-rc.2": "compatible",

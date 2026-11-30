@@ -1,23 +1,25 @@
-# dsh-theme-netease-red — DeepSeek Harness 网易云红主题 + Token 统计插件
+# dsh-theme-netease-red — DeepSeek Harness 网易云红主题 + Token 实时遥测插件
 
-适配 **DeepSeek Harness `0.2.2-rc.1` 及以上版本**（已声明兼容 `0.2.2-rc.1` ~ `0.2.3-alpha.3` 及后续版本），专为 **Windows 11**（DSH Web 与 DSH Desktop 桌面端）优化。
+适配 **DeepSeek Harness `0.2.2-rc.1` 及以上版本**（覆盖未来预发布通道），专为 **Windows 11**（DSH Web 与 DSH Desktop 桌面端）优化。
 
 ## 核心特性
 
-1. **网易云音乐标准红双模式主题**
-   - **浅色「经典红白」**：标准网易云红 `#EC4141` / `#C20C0C` 品牌强调、顶部 2px 渐变红条（独立 DOM 节点，不占用 `body::before`，与壁纸插件 100% 共存）、洁净纯白画布、经典浅灰侧栏 + 红竖标激活态。
+1. **网易云音乐标准红双模式主题与音乐视觉元素**
+   - **浅色「经典红白」**：标准网易云红 `#EC4141` / `#C20C0C` 品牌强调、顶部 2px 霓虹微光红条（独立 DOM 节点，不占用 `body::before`）、洁净纯白画布、经典浅灰侧栏 + 左侧 `inset` 红竖标激活态。
    - **深色「黑胶暗红」**：黑胶深炭画布 `#19191C` + 网易云红高对比强调色，跟随 DSH 浅/深色外观无缝切换。
-   - **Windows 11 专属调优**：`Segoe UI Variable Text` + `Microsoft YaHei UI` + `Cascadia Mono` DirectWrite 清晰字体栈、中文输入法（IME）预编辑防抖加固、`[data-windows-titlebar]` 标题栏轻红边点缀。
-   - **多插件防冲突与防崩溃**：宿主与客户端采用 Cordis 子作用域解耦，全链路独立命名空间，卸载或关闭开关即可热还原官方原皮。
+   - **网易云音乐专属图标与轻动效**：旋转黑胶唱片图标（底栏胶囊、实时遥测卡与看板标题）、动态跳动音律柱、网易云红耳机图标与播放器进度圆点（Playhead），全面遵循 `prefers-reduced-motion` 系统偏好。
+   - **Windows 11 调优与零冲突设计**：`Segoe UI Variable Text` + `Microsoft YaHei UI` + `Cascadia Mono` DirectWrite 清晰字体栈、中文输入法（IME）预编辑防抖加固；严禁占用 `body::before` / `[data-row-key]::after` 等伪元素，与壁纸及侧栏增强插件和平共存。
 
-2. **内置「反重力船板补丁」风格 Token 统计（高性能版）**
-   - **右下角迷你遥测胶囊**：常驻显示**上下文占用 SVG 圆环**（绿/橙/红三色预警）、今日 Token 消耗与缓存命中率；点击展开悬浮详情卡，展示当前活跃会话模型、上下文进度条、今日输入/输出与请求数。
-   - **设置页深度看板（「设置 → Token 统计看板」）**：
-     - 切换时间窗（今日 / 近 7 日 / 近 30 日 / 全部）查看 6 项核心 KPI；
-     - **近 14 日堆叠趋势图**（未命中输入 / 缓存命中 / 输出三色堆叠柱状图，支持悬停查看单日明细）；
-     - **按模型统计表**、**多时间窗明细表**与**高频会话排行**（自动区分主会话与子代理消耗）；
-     - 支持一键切换胶囊显隐、启停统计、调整上下文基准（64K / 128K / 200K / 1M）以及导出 Windows Excel 无乱码 CSV（UTF-8 BOM）与 JSON。
-   - **加载速度优化**：宿主历史快照增量缓存 + 6 路并发扫描 + 启动后台预热 + 单飞去重 + ETag/304；客户端 `localStorage` 秒开水合 + 窗口后台自动暂停轮询 + DOM 差分门禁。
+2. **输入框底栏内联实时遥测胶囊（1:1 船板风格）**
+   - **官方 `conversation.composer.dock` 原生内联挂载**：与 DSH 底部状态栏同行并排，不遮挡系统输入法与弹窗。
+   - **流式实时遥测弹出卡（中英双语）**：悬停或点击固定即可查看当前会话的实时指标——**当前轮次（第 N 轮 · 总 M 步 · 共耗时）**、**生成速度（独立流式 tok/s | 端到端 tok/s）**、**响应耗时（TTFT | 流式 | 总计）**、**本轮净增 + 缓存率**、**输出比例（思考链 % vs 正文/工具 % 双色条）**、**会话总计（轮数/调用数）**，以及**播放器风格上下文进度条 + 全轮次平均缓存**。
+   - **上下文窗口自动识别**：优先读取 DSH 日志 `request/context` 事件中的真实 `contextWindow` 字段，再按模型名自动推断（无需手工设置上下文基准）。
+   - **按会话严格隔离**：新建会话尚未产生用量时显示「等待首次用量」，绝不串显旧会话数据；生成中通过轻量 `/netease-red/live` 端点高频刷新。
+
+3. **设置页「Token 消耗分析」深度看板 & Token Saver 无侵入收纳**
+   - **半年 / 一年统一口径归因**：四指标切换（**加权等效 | 总 Tokens | 净新消耗 | 调用次数**）× 六时间窗（**今日 | 7天 | 30天 | 90天 | 半年 | 一年**），4 张核心 KPI 卡片，支持点击 **贡献热力网格**（半年 26 周 / 一年 53 周自动切换，并可切换近 14 日趋势图）与**横向三色堆叠模型条**实时联动筛选，并支持导出 UTF-8 BOM CSV。
+   - **一键收纳 `dsh-plugin-save-token` 原生宽胶囊**：提供可热切换的「收纳 Token Saver：开/关」开关（默认开启），精准隐藏其底栏 `.st-strip` 并将节省 Token 与压缩次数融合展示在本插件胶囊与弹出卡中；若隐藏本插件胶囊或卸载本插件，原胶囊自动无损恢复。
+   - **安全与自动更新检测**：全部本地 HTTP 路由接入 DSH `connection.requestRejection` 安全围栏，支持可开关的 GitHub Releases SemVer 预发布/正式版更新检测。
 
 ## Windows 11 安装方法
 
@@ -28,11 +30,9 @@
 https://github.com/fsk2142/dsh-theme-netease-red/releases/latest/download/dsh-theme-netease-red.tgz
 ```
 
-（若尚未触发 Release，也可直接选择本地打包好的 `dsh-theme-netease-red-0.1.7.tgz` 安装。）安装后重启 DSH Desktop 生效。
+也可直接选择本地打包好的 `dsh-theme-netease-red-0.1.7.tgz` 安装，重启 DSH Desktop 生效。
 
 ### 方式二：DSH Web（CLI / 浏览器模式）
-直接从 GitHub 仓库安装（仓库已提交预构建 `lib/`，无需编译）：
-
 ```powershell
 dsh plugin --profile web add github:fsk2142/dsh-theme-netease-red
 dsh web
@@ -44,8 +44,6 @@ dsh web
 powershell -ExecutionPolicy Bypass -File .\install-win11.ps1
 ```
 
-安装完成后重启 `dsh web`，并在浏览器中按 `Ctrl + Shift + R` 强制刷新。
-
 ## 停用与卸载
 
 - **临时还原原皮**：在 DSH「设置 → 插件」关闭 `dsh-theme-netease-red` 开关即可恢复官方界面。
@@ -56,5 +54,5 @@ powershell -ExecutionPolicy Bypass -File .\install-win11.ps1
 
 ```powershell
 npm run build   # 重新生成精简版 lib/index.js 与 lib/client.js
-npm test        # 运行防冲突、缓存性能、ETag/304 与客户端加载自动化校验
+npm test        # 运行全量功能、DST、实时流式、安全围栏与双语渲染自动化校验
 ```
