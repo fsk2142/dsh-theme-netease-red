@@ -114,7 +114,7 @@ function ncmCssClass(localName) {
 }
 
 var NCM_GLOBAL_CSS = [
-	':root {',
+		':root {',
 	'  --ncm-red: #EC4141;',
 	'  --ncm-red-deep: #C20C0C;',
 	'  --ncm-red-hover: #D73535;',
@@ -167,6 +167,7 @@ var NCM_GLOBAL_CSS = [
 	'}',
 
 	// 输入框底栏内联遥测胶囊（挂载于官方 conversation.composer.dock 插槽，与 token-saver 同行对齐）
+	'html[data-ncm-hide-st-strip="1"] .st-strip { display: none; }',
 	'.ncm-dock-wrap {',
 	'  position: relative;',
 	'  display: inline-flex;',
@@ -203,6 +204,7 @@ var NCM_GLOBAL_CSS = [
 	'  bottom: calc(100% + 8px);',
 	'  z-index: 60;',
 	'  width: 310px;',
+	'  max-width: calc(100vw - 24px);',
 	'  border-radius: 12px;',
 	'  border: 1px solid rgba(236, 65, 65, 0.28);',
 	'  background: var(--dsw-alias-bg-overlay, #FFFFFF);',
@@ -246,7 +248,7 @@ var NCM_GLOBAL_CSS = [
 	'  border: 1px solid var(--dsw-alias-border-l1, #ECECEF);',
 	'}',
 	'.ncm-pop-metric-label {',
-	'  font-size: 11px;',
+	'  font-size: 11.5px;',
 	'  color: var(--dsw-alias-label-tertiary, #595959);',
 	'}',
 	'.ncm-pop-metric-val {',
@@ -261,7 +263,7 @@ var NCM_GLOBAL_CSS = [
 	'  gap: 8px;',
 	'  padding-top: 8px;',
 	'  border-top: 1px solid var(--dsw-alias-border-l1, #ECECEF);',
-	'  font-size: 11px;',
+	'  font-size: 11.5px;',
 	'  color: var(--dsw-alias-label-tertiary, #595959);',
 	'}',
 	'.ncm-pop-btn {',
@@ -270,7 +272,7 @@ var NCM_GLOBAL_CSS = [
 	'  color: var(--dsw-alias-label-primary, #262626);',
 	'  border-radius: 6px;',
 	'  padding: 2px 8px;',
-	'  font-size: 11px;',
+	'  font-size: 11.5px;',
 	'  cursor: pointer;',
 	'}',
 	'.ncm-pop-btn:hover {',

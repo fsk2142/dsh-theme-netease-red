@@ -1,5 +1,5 @@
 /*
- * dsh-theme-netease-red — 客户端船板风「Token 消耗分析」看板 + 底栏内联遥测胶囊 (v0.1.5)
+ * dsh-theme-netease-red — 客户端船板风「Token 消耗分析」看板 + 底栏内联遥测胶囊 (v0.1.6)
  *
  * 1:1 对齐反重力船板补丁统计体验，融入网易云音乐标准红视觉体系：
  * - 四指标切换：加权等效 | 总 Tokens | 净新消耗 | 调用次数
@@ -69,7 +69,9 @@ var LOCALE_ZH = {
 	newVersionLabel: '发现新版本',
 	copyTgz: '复制桌面更新链接',
 	copyCli: '复制 Web 更新命令',
-	copied: '已复制'
+	copied: '已复制',
+	mergeStOn: '收纳 Token Saver：开',
+	mergeStOff: '收纳 Token Saver：关'
 };
 
 var LOCALE_EN = {
@@ -121,7 +123,9 @@ var LOCALE_EN = {
 	newVersionLabel: 'New version',
 	copyTgz: 'Copy Desktop URL',
 	copyCli: 'Copy Web CLI',
-	copied: 'Copied'
+	copied: 'Copied',
+	mergeStOn: 'Merge Token Saver: ON',
+	mergeStOff: 'Merge Token Saver: OFF'
 };
 
 function readLocalCache() {
@@ -140,6 +144,42 @@ function writeLocalCache(payload) {
 		if (typeof localStorage === 'undefined' || !payload) return;
 		localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
 	} catch (_) {}
+}
+
+function syncSaveTokenStrip(hide) {
+	try {
+		if (typeof document === 'undefined' || !document.documentElement) return;
+		if (hide) document.documentElement.setAttribute('data-ncm-hide-st-strip', '1');
+		else document.documentElement.removeAttribute('data-ncm-hide-st-strip');
+	} catch (_) {}
+}
+
+var saveTokenAvailable = null; // null=未探测, true=已安装, false=未安装（不再重复请求）
+var saveTokenData = null;
+
+function fetchSaveTokenSummary() {
+	if (saveTokenAvailable === false || typeof fetch !== 'function') return Promise.resolve(null);
+	return fetch('/save-token/api/dashboard', { headers: { accept: 'application/json' } })
+		.then(function (r) {
+			if (r.status === 404 || r.status === 405) {
+				saveTokenAvailable = false;
+				return null;
+			}
+			if (!r.ok) return saveTokenData;
+			return r.json().then(function (d) {
+				saveTokenAvailable = true;
+				var totals = (d && d.totals) || {};
+				var comp = (d && d.compression) || {};
+				saveTokenData = {
+					avoidedTokens: Number(totals.avoidedTokens) || 0,
+					compressed: Number(comp.count) || 0,
+					lossless: Number(comp.losslessEncodes) || 0,
+					requests: Number(totals.requests) || 0
+				};
+				return saveTokenData;
+			});
+		})
+		.catch(function () { return saveTokenData; });
 }
 
 var sharedEtag = '';
@@ -222,7 +262,7 @@ var S = {
 	headRow: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px', marginBottom: '4px' },
 	title: { margin: 0, fontSize: '18px', fontWeight: '700', color: 'var(--dsw-alias-label-primary)' },
 	metaBadge: { fontSize: '11.5px', padding: '2px 10px', borderRadius: '999px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' },
-	desc: { margin: '0 0 14px', fontSize: '12.5px', color: 'var(--dsw-alias-label-tertiary)' },
+	desc: { margin: '0 0 14px', fontSize: '13.5px', color: 'var(--dsw-alias-label-tertiary)' },
 	ctrlRow: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', marginBottom: '12px' },
 	segBox: { display: 'inline-flex', alignItems: 'center', gap: '2px', padding: '3px', borderRadius: '9px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)' },
 	segItem: function (active) {
@@ -521,7 +561,7 @@ function NetEaseStatsSectionInner(props) {
 			.finally(function () { setBusy(false); });
 	};
 
-	var cfg = (data && data.config) || { statsEnabled: true, capsuleEnabled: true, autoUpdateCheck: true };
+	var cfg = (data && data.config) || { statsEnabled: true, capsuleEnabled: true, autoUpdateCheck: true, mergeSaveTokenPill: true };
 	var meta = (data && data.meta) || { scannedSessions: 0, attributedSessions: 0, mainSessionCount: 0, subagentSessionCount: 0, totalRequests: 0, elapsedMs: 0 };
 
 	var header = react.createElement('div', null,
@@ -687,6 +727,7 @@ function NetEaseStatsSectionInner(props) {
 		),
 		react.createElement('button', { style: S.btn, onClick: function () { sharedEtag = ''; setTick(function (k) { return k + 1; }); } }, t('refresh')),
 		react.createElement('button', { style: S.btn, disabled: busy, onClick: function () { updateConfig({ capsuleEnabled: !cfg.capsuleEnabled }); } }, cfg.capsuleEnabled ? t('hideCapsule') : t('showCapsule')),
+		react.createElement('button', { style: S.btn, disabled: busy, onClick: function () { var nextVal = cfg.mergeSaveTokenPill === false; if (nextVal) saveTokenAvailable = null; syncSaveTokenStrip(nextVal); updateConfig({ mergeSaveTokenPill: nextVal }); } }, cfg.mergeSaveTokenPill === false ? t('mergeStOff') : t('mergeStOn')),
 		react.createElement('button', { style: S.btn, onClick: function () { downloadCsv(daily182); } }, t('exportCsv'))
 	);
 
@@ -766,7 +807,7 @@ function NetEaseStatsSectionInner(props) {
 						background: isPicked ? 'rgba(236,65,65,0.08)' : 'transparent'
 					}
 				},
-					react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '5px', fontSize: '12.5px' } },
+					react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '5px', fontSize: '13.5px' } },
 						react.createElement('strong', { style: { color: isPicked ? '#EC4141' : 'var(--dsw-alias-label-primary)' } }, g.key),
 						react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '10px', fontVariantNumeric: 'tabular-nums', fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } },
 							react.createElement('span', null, fmtInt(g.requests) + '次'),
@@ -796,7 +837,7 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.5')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.6')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error
@@ -876,13 +917,25 @@ function ComposerTelemetryPillInner(props) {
 	var hovered = hoveredState[0];
 	var setHovered = hoveredState[1];
 	var wrapRef = react.useRef ? react.useRef(null) : { current: null };
+	var leaveTimerRef = react.useRef ? react.useRef(null) : { current: null };
+	var stState = react.useState(function () { return saveTokenData; });
+	var stInfo = stState[0];
+	var setStInfo = stState[1];
 
 	react.useEffect(function () {
 		var alive = true;
 		var pull = function (force) {
 			if (!force && typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 			fetchStatsShared(Boolean(force))
-				.then(function (json) { if (alive && json) setData(json); })
+				.then(function (json) {
+					if (!alive || !json) return;
+					setData(json);
+					var shouldHide = !json.config || json.config.mergeSaveTokenPill !== false;
+					syncSaveTokenStrip(shouldHide);
+					if (shouldHide) {
+						fetchSaveTokenSummary().then(function (st) { if (alive && st) setStInfo(st); });
+					}
+				})
 				.catch(function () {});
 		};
 		pull(false);
@@ -982,6 +1035,16 @@ function ComposerTelemetryPillInner(props) {
 				react.createElement('span', { style: { color: '#3B8B88', fontWeight: '600' } }, '正文/工具 ' + tel.contentPercent + '%')
 			)
 		),
+		// 可选联动行：收纳 dsh-plugin-save-token 节省数据
+		((!data || !data.config || data.config.mergeSaveTokenPill !== false) && stInfo)
+			? react.createElement('div', { style: Object.assign({}, rowStyle, { marginBottom: '10px' }) },
+				react.createElement('span', { style: labelStyle }, '省 Token 引擎'),
+				react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
+					react.createElement('span', { style: Object.assign({}, valStyle, { color: '#22A06B' }) }, '已节省 ~' + fmtTok(stInfo.avoidedTokens) + ' tok'),
+					react.createElement('span', { style: { padding: '1px 7px', borderRadius: '6px', fontSize: '11px', background: 'rgba(34,160,107,0.12)', color: '#22A06B', fontWeight: '600' } }, '压缩 ' + fmtInt(stInfo.compressed) + ' 次')
+				)
+			)
+			: null,
 		// 第二段：会话总计
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--dsw-alias-border-l1, #ECECEF)', borderBottom: '1px solid var(--dsw-alias-border-l1, #ECECEF)', marginBottom: '8px' } },
 			react.createElement('strong', { style: { fontSize: '13px', color: 'var(--dsw-alias-label-primary)' } }, '会话总计'),
@@ -1006,8 +1069,14 @@ function ComposerTelemetryPillInner(props) {
 		className: 'ncm-dock-wrap',
 		ref: wrapRef,
 		'data-plugin': PLUGIN_ID,
-		onMouseEnter: function () { setHovered(true); },
-		onMouseLeave: function () { setHovered(false); }
+		onMouseEnter: function () {
+			if (leaveTimerRef.current) { clearTimeout(leaveTimerRef.current); leaveTimerRef.current = null; }
+			setHovered(true);
+		},
+		onMouseLeave: function () {
+			if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
+			leaveTimerRef.current = setTimeout(function () { setHovered(false); leaveTimerRef.current = null; }, 140);
+		}
 	},
 		popoverNode,
 		react.createElement('button', {
@@ -1026,7 +1095,13 @@ function ComposerTelemetryPillInner(props) {
 			tel.streamTokPerSec > 0 ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
 			tel.streamTokPerSec > 0 ? react.createElement('span', null, tel.streamTokPerSec.toFixed(0) + ' tok/s') : null,
 			react.createElement('span', { className: 'ncm-capsule-sep' }, '·'),
-			react.createElement('span', null, '缓存 ' + Math.round(avgCache) + '%')
+			react.createElement('span', null, '缓存 ' + Math.round(avgCache) + '%'),
+			((!data || !data.config || data.config.mergeSaveTokenPill !== false) && stInfo && stInfo.avoidedTokens > 0)
+				? react.createElement('span', { className: 'ncm-capsule-sep' }, '·')
+				: null,
+			((!data || !data.config || data.config.mergeSaveTokenPill !== false) && stInfo && stInfo.avoidedTokens > 0)
+				? react.createElement('span', { style: { color: '#22A06B', fontWeight: '600' } }, '省 ' + fmtTok(stInfo.avoidedTokens))
+				: null
 		)
 	);
 }
@@ -1060,7 +1135,9 @@ function apply(ctx) {
 			bar.setAttribute('data-plugin', PLUGIN_ID);
 			document.body.appendChild(bar);
 		}
+		syncSaveTokenStrip(!sharedPayload || !sharedPayload.config || sharedPayload.config.mergeSaveTokenPill !== false);
 		return function () {
+			syncSaveTokenStrip(false);
 			tag.remove();
 			if (bar) bar.remove();
 		};

@@ -1,5 +1,5 @@
 /**
- * dsh-theme-netease-red — 宿主侧插件（DSH 0.2.2-rc.1+ 原生适配 · 船板风 Token 消耗分析 v0.1.5）
+ * dsh-theme-netease-red — 宿主侧插件（DSH 0.2.2-rc.1+ 原生适配 · 船板风 Token 消耗分析 v0.1.6）
  *
  * - 活跃会话：`ctx.sessions.list()` + `session.snapshotEvents()`（按 `session.seq` 增量缓存）
  * - 历史会话：`ctx.sessionPersistence.list()` + `open(id, 'read') -> handle.read() -> handle.close()`（按 `revision` 增量缓存）
@@ -9,7 +9,7 @@
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.5';
+const PLUGIN_VERSION = '0.1.6';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
@@ -556,7 +556,8 @@ function makeSettingsSchema() {
 		dict: {
 			statsEnabled: { type: 'boolean', default: true },
 			capsuleEnabled: { type: 'boolean', default: true },
-			autoUpdateCheck: { type: 'boolean', default: true }
+			autoUpdateCheck: { type: 'boolean', default: true },
+			mergeSaveTokenPill: { type: 'boolean', default: true }
 		},
 		meta: {}
 	};
@@ -565,7 +566,8 @@ function makeSettingsSchema() {
 		return {
 			statsEnabled: s.statsEnabled === void 0 ? true : Boolean(s.statsEnabled),
 			capsuleEnabled: s.capsuleEnabled === void 0 ? true : Boolean(s.capsuleEnabled),
-			autoUpdateCheck: s.autoUpdateCheck === void 0 ? true : Boolean(s.autoUpdateCheck)
+			autoUpdateCheck: s.autoUpdateCheck === void 0 ? true : Boolean(s.autoUpdateCheck),
+			mergeSaveTokenPill: s.mergeSaveTokenPill === void 0 ? true : Boolean(s.mergeSaveTokenPill)
 		};
 	};
 	schema.type = 'object';
@@ -621,7 +623,8 @@ function mountWebStats(webCtx, getConnection) {
 	let fallbackConfig = {
 		statsEnabled: true,
 		capsuleEnabled: true,
-		autoUpdateCheck: true
+		autoUpdateCheck: true,
+		mergeSaveTokenPill: true
 	};
 	let scope = null;
 
@@ -647,7 +650,8 @@ function mountWebStats(webCtx, getConnection) {
 			return {
 				statsEnabled: cfg.statsEnabled !== false,
 				capsuleEnabled: cfg.capsuleEnabled !== false,
-				autoUpdateCheck: cfg.autoUpdateCheck !== false
+				autoUpdateCheck: cfg.autoUpdateCheck !== false,
+				mergeSaveTokenPill: cfg.mergeSaveTokenPill !== false
 			};
 		} catch {
 			return { ...fallbackConfig };
@@ -896,7 +900,7 @@ function mountWebStats(webCtx, getConnection) {
 		if (!config.statsEnabled) {
 			const payload = { enabled: false, version: PLUGIN_VERSION, config, generatedAt: now };
 			const json = JSON.stringify(payload);
-			const etag = `W/"off-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}"`;
+			const etag = `W/"off-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}"`;
 			return { payload, json, etag };
 		}
 		if (cached.payload !== null && !invalidated && now - cached.at < CACHE_TTL_MS) {
@@ -921,7 +925,7 @@ function mountWebStats(webCtx, getConnection) {
 				};
 				const json = JSON.stringify(payload);
 				const activeSig = payload.activeSession ? `${payload.activeSession.id}:${payload.activeSession.contextTokens}` : 'none';
-				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${activeSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}"`;
+				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${activeSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}"`;
 				cached = { at: now, payload, json, etag };
 				invalidated = false;
 				return cached;
@@ -1051,6 +1055,7 @@ function mountWebStats(webCtx, getConnection) {
 				if (typeof parsed.statsEnabled === 'boolean') next.statsEnabled = parsed.statsEnabled;
 				if (typeof parsed.capsuleEnabled === 'boolean') next.capsuleEnabled = parsed.capsuleEnabled;
 				if (typeof parsed.autoUpdateCheck === 'boolean') next.autoUpdateCheck = parsed.autoUpdateCheck;
+				if (typeof parsed.mergeSaveTokenPill === 'boolean') next.mergeSaveTokenPill = parsed.mergeSaveTokenPill;
 				fallbackConfig = next;
 				if (scope && typeof scope.update === 'function') {
 					await scope.update(next);
