@@ -1,5 +1,5 @@
 /**
- * 自动化验收测试（v0.1.6 船板风 Token 消耗分析 + 自动模型上下文推断 + 底栏内联胶囊）：
+ * 自动化验收测试（v0.1.7 船板风 Token 消耗分析 + 自动模型上下文推断 + 底栏内联胶囊）：
  */
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
@@ -11,7 +11,7 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.6');
+assert.equal(pkg.version, '0.1.7');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 
@@ -147,6 +147,8 @@ for (const d of hostDisposers) d();
 // 校验客户端：船板风 26 周贡献网格 + 横向模型条 + 底栏自动上下文胶囊实渲染
 const clientCode = readFileSync(join(root, 'lib/client.js'), 'utf8');
 assert.ok(!clientCode.includes('body::before'));
+assert.ok(clientCode.includes('ncm-vinyl-spin'), '应包含黑胶旋转动效');
+assert.ok(clientCode.includes('ncm-playhead-dot'), '应包含播放器进度圆点样式');
 assert.ok(clientCode.includes('data-ncm-hide-st-strip'), '应包含收纳 Token Saver 原生胶囊的 CSS 规则');
 assert.ok(!clientCode.includes('contextWindowLimit'), '已移除手动上下文基准设置');
 
@@ -202,4 +204,4 @@ const dockTree = JSON.stringify(registeredSlots.get('conversation.composer.dock'
 assert.ok(dockTree.includes('ncm-capsule-pill'));
 assert.ok(dockTree.includes('9%'), '90.5k / 1M 应自动计算为 9%');
 
-console.log('ALL v0.1.6 CHUANBAN-PARITY & AUTO-CONTEXT CHECKS PASSED! client.js bytes:', clientCode.length);
+console.log('ALL v0.1.7 CHUANBAN-PARITY & AUTO-CONTEXT CHECKS PASSED! client.js bytes:', clientCode.length);

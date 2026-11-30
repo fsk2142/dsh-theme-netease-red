@@ -1,5 +1,5 @@
 /**
- * dsh-theme-netease-red — 宿主侧插件（DSH 0.2.2-rc.1+ 原生适配 · 船板风 Token 消耗分析 v0.1.6）
+ * dsh-theme-netease-red — 宿主侧插件（DSH 0.2.2-rc.1+ 原生适配 · 船板风 Token 消耗分析 v0.1.7）
  *
  * - 活跃会话：`ctx.sessions.list()` + `session.snapshotEvents()`（按 `session.seq` 增量缓存）
  * - 历史会话：`ctx.sessionPersistence.list()` + `open(id, 'read') -> handle.read() -> handle.close()`（按 `revision` 增量缓存）
@@ -9,7 +9,7 @@
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.6';
+const PLUGIN_VERSION = '0.1.7';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;

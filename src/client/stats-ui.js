@@ -1,5 +1,5 @@
 /*
- * dsh-theme-netease-red — 客户端船板风「Token 消耗分析」看板 + 底栏内联遥测胶囊 (v0.1.6)
+ * dsh-theme-netease-red — 客户端船板风「Token 消耗分析」看板 + 底栏内联遥测胶囊 (v0.1.7)
  *
  * 1:1 对齐反重力船板补丁统计体验，融入网易云音乐标准红视觉体系：
  * - 四指标切换：加权等效 | 总 Tokens | 净新消耗 | 调用次数
@@ -289,6 +289,37 @@ var S = {
 };
 
 // 26 周贡献热力网格（网易云红 5 档色阶，支持悬停提示与点击联动筛选）
+function VinylDiscSvg(props) {
+	var size = props && props.size ? props.size : 18;
+	var spin = !props || props.spin !== false;
+	return react.createElement('svg', {
+		width: String(size), height: String(size), viewBox: '0 0 24 24',
+		className: spin ? 'ncm-vinyl-spin' : '',
+		style: { display: 'block', flexShrink: 0 }
+	},
+		react.createElement('circle', { cx: '12', cy: '12', r: '11', fill: '#1D1D22', stroke: '#EC4141', strokeWidth: '1.2' }),
+		react.createElement('circle', { cx: '12', cy: '12', r: '8.2', fill: 'none', stroke: 'rgba(255,255,255,0.14)', strokeWidth: '0.7', strokeDasharray: '6 4' }),
+		react.createElement('circle', { cx: '12', cy: '12', r: '5', fill: '#EC4141' }),
+		react.createElement('circle', { cx: '12', cy: '12', r: '1.7', fill: '#FFFFFF' })
+	);
+}
+
+function EqBarsSvg(props) {
+	var size = props && props.size ? props.size : 14;
+	return react.createElement('svg', { width: String(size), height: String(size), viewBox: '0 0 14 14', style: { display: 'block', flexShrink: 0 } },
+		react.createElement('rect', { x: '1.5', y: '5', width: '2.4', height: '7.5', rx: '1.2', fill: '#EC4141', className: 'ncm-eq-bar' }),
+		react.createElement('rect', { x: '5.8', y: '2', width: '2.4', height: '10.5', rx: '1.2', fill: '#EC4141', className: 'ncm-eq-bar ncm-eq-bar-2' }),
+		react.createElement('rect', { x: '10.1', y: '4', width: '2.4', height: '8.5', rx: '1.2', fill: '#EC4141', className: 'ncm-eq-bar ncm-eq-bar-3' })
+	);
+}
+
+function HeadphoneSvg() {
+	return react.createElement('svg', { width: '15', height: '15', viewBox: '0 0 24 24', fill: 'none', stroke: '#EC4141', strokeWidth: '2', strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block', flexShrink: 0 } },
+		react.createElement('path', { d: 'M3 18v-6a9 9 0 0 1 18 0v6' }),
+		react.createElement('path', { d: 'M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z' })
+	);
+}
+
 function HeatmapGrid(props) {
 	var days = props.days || [];
 	var metric = props.metric;
@@ -566,6 +597,7 @@ function NetEaseStatsSectionInner(props) {
 
 	var header = react.createElement('div', null,
 		react.createElement('div', { style: S.headRow },
+			react.createElement(VinylDiscSvg, { size: 22, spin: true }),
 			react.createElement('h2', { style: S.title }, t('title')),
 			data && data.enabled !== false
 				? react.createElement('span', { style: S.metaBadge }, meta.attributedSessions + '/' + meta.scannedSessions + ' 会话 · ' + fmtInt(meta.totalRequests) + ' 次调用 · ' + meta.elapsedMs + 'ms')
@@ -768,7 +800,7 @@ function NetEaseStatsSectionInner(props) {
 	// 按日消耗记录卡片（贡献网格 ⇄ 近14日趋势）
 	var dailyCard = react.createElement('div', { style: S.cardBox },
 		react.createElement('div', { style: S.cardHead },
-			react.createElement('h3', { style: S.cardTitle }, t('secDaily')),
+			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } }, react.createElement(EqBarsSvg, { size: 14 }), react.createElement('h3', { style: S.cardTitle }, t('secDaily'))),
 			react.createElement('div', { style: S.segBox },
 				react.createElement('button', { style: S.segItem(chartTab === 'grid'), onClick: function () { setChartTab('grid'); } }, t('tabGrid')),
 				react.createElement('button', { style: S.segItem(chartTab === 'trend'), onClick: function () { setChartTab('trend'); } }, t('tabTrend'))
@@ -783,7 +815,7 @@ function NetEaseStatsSectionInner(props) {
 	// 按模型统计卡片（船板风横向堆叠进度条）
 	var modelCard = react.createElement('div', { style: S.cardBox },
 		react.createElement('div', { style: S.cardHead },
-			react.createElement('h3', { style: S.cardTitle }, t('secModel')),
+			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } }, react.createElement(HeadphoneSvg, null), react.createElement('h3', { style: S.cardTitle }, t('secModel'))),
 			react.createElement('div', { style: S.segBox },
 				react.createElement('button', { style: S.segItem(modelTab === 'models'), onClick: function () { setModelTab('models'); } }, t('tabModels')),
 				react.createElement('button', { style: S.segItem(modelTab === 'providers'), onClick: function () { setModelTab('providers'); } }, t('tabProviders'))
@@ -837,7 +869,7 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.6')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.7')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error
@@ -990,7 +1022,7 @@ function ComposerTelemetryPillInner(props) {
 	},
 		// 第一段：当前轮次标题行
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '8px', marginBottom: '9px', borderBottom: '1px solid var(--dsw-alias-border-l1, #ECECEF)' } },
-			react.createElement('strong', { style: { fontSize: '13.5px', color: 'var(--dsw-alias-label-primary)' } }, '当前轮次'),
+			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } }, react.createElement(VinylDiscSvg, { size: 16, spin: true }), react.createElement('strong', { style: { fontSize: '13.5px', color: 'var(--dsw-alias-label-primary)' } }, '当前轮次')),
 			react.createElement('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' } },
 				tel.turnIndex > 0
 					? ('第' + tel.turnIndex + '轮  总' + tel.turnSteps + '步  共耗时' + (tel.totalMs > 0 ? Math.round(tel.totalMs / 1000) + 's' : '—'))
@@ -1053,8 +1085,10 @@ function ComposerTelemetryPillInner(props) {
 		// 底部：上下文进度条 + 全轮次平均缓存
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', fontSize: '12px', fontVariantNumeric: 'tabular-nums' } },
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
-				react.createElement('div', { style: { width: '76px', height: '7px', borderRadius: '99px', background: 'var(--dsw-alias-bg-layer-3, #EFEFF2)', border: '1px solid var(--dsw-alias-border-l2)', overflow: 'hidden' } },
-					react.createElement('div', { style: { height: '100%', width: Math.max(ctxTokens > 0 ? 4 : 0, ctxPct) + '%', background: ctxPct >= 85 ? '#EC4141' : ctxPct >= 60 ? '#F59E0B' : '#EC4141', borderRadius: '99px' } })
+				react.createElement('div', { className: 'ncm-playhead-bar', style: { width: '80px', height: '6px', borderRadius: '99px', background: 'var(--dsw-alias-bg-layer-3, #EFEFF2)', border: '1px solid var(--dsw-alias-border-l2)' } },
+					react.createElement('div', { style: { position: 'relative', height: '100%', width: Math.max(ctxTokens > 0 ? 6 : 0, ctxPct) + '%', background: 'linear-gradient(90deg, #C20C0C, #EC4141)', borderRadius: '99px' } },
+						ctxTokens > 0 ? react.createElement('span', { className: 'ncm-playhead-dot' }) : null
+					)
 				),
 				react.createElement('strong', { style: { color: '#22A06B' } }, fmtTok(ctxTokens) + '/' + fmtTok(limit) + ' (' + ctxPct + '%)')
 			),
@@ -1090,7 +1124,7 @@ function ComposerTelemetryPillInner(props) {
 				fetchStatsShared(true).then(function (j) { if (j) setData(j); }).catch(function () {});
 			}
 		},
-			react.createElement(ContextRingSvg, { percent: ctxPct }),
+			react.createElement(VinylDiscSvg, { size: 14, spin: true }),
 			react.createElement('span', { style: { fontWeight: '600', color: '#EC4141' } }, ctxPct + '%'),
 			tel.streamTokPerSec > 0 ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
 			tel.streamTokPerSec > 0 ? react.createElement('span', null, tel.streamTokPerSec.toFixed(0) + ' tok/s') : null,

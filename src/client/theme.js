@@ -132,6 +132,7 @@ var NCM_GLOBAL_CSS = [
 	'  height: 2px;',
 	'  background: linear-gradient(90deg, #C20C0C 0%, #EC4141 55%, #FF5A5A 100%);',
 	'  z-index: 9990;',
+	'  box-shadow: 0 1px 6px rgba(236, 65, 65, 0.32);',
 	'  pointer-events: none;',
 	'}',
 
@@ -168,6 +169,21 @@ var NCM_GLOBAL_CSS = [
 
 	// 输入框底栏内联遥测胶囊（挂载于官方 conversation.composer.dock 插槽，与 token-saver 同行对齐）
 	'html[data-ncm-hide-st-strip="1"] .st-strip { display: none; }',
+		// 网易云音乐元素：黑胶旋转、音律跳动、侧栏当前会话音符与播放进度圆点
+	'@keyframes ncm-vinyl-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }',
+	'@keyframes ncm-eq-bounce { 0%, 100% { transform: scaleY(0.35); } 50% { transform: scaleY(1); } }',
+	'.ncm-vinyl-spin { transform-origin: center; animation: ncm-vinyl-spin 8s linear infinite; }',
+	'.ncm-capsule-pill:hover .ncm-vinyl-spin { animation-duration: 2.8s; }',
+	'.ncm-eq-bar { transform-origin: bottom center; animation: ncm-eq-bounce 1.1s ease-in-out infinite; }',
+	'.ncm-eq-bar-2 { animation-delay: 0.2s; }',
+	'.ncm-eq-bar-3 { animation-delay: 0.42s; }',
+	'@media (prefers-reduced-motion: reduce) { .ncm-vinyl-spin, .ncm-eq-bar { animation: none; } }',
+	'.ncm-playhead-bar { position: relative; overflow: visible; }',
+	'.ncm-playhead-dot { position: absolute; top: 50%; right: -4px; width: 9px; height: 9px; border-radius: 50%; background: #FFFFFF; border: 2px solid #EC4141; transform: translateY(-50%); box-shadow: 0 0 6px rgba(236, 65, 65, 0.55); }',
+	// 左侧栏当前激活会话右侧轻盈红音符（仅用 ::after，不碰 ::before，兼容 dsh-better-sidebar）
+	'[data-row-key^="session:"][aria-selected="true"]::after, [data-row-key^="session:"][data-active="true"]::after { content: "♪"; margin-left: auto; padding-left: 6px; font-size: 11px; color: #EC4141; opacity: 0.85; flex-shrink: 0; }',
+	// 生成中状态右侧追加网易云红音律标记
+	'[data-chat-running]::after { content: "♪"; margin-left: 5px; font-size: 11px; color: #EC4141; display: inline-block; animation: ncm-eq-bounce 0.9s ease-in-out infinite; }',
 	'.ncm-dock-wrap {',
 	'  position: relative;',
 	'  display: inline-flex;',
