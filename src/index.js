@@ -1,14 +1,15 @@
 /**
- * dsh-theme-netease-red — 宿主侧插件（Node.js / Cordis，高隔离防冲突 + 自动更新检测版）
+ * dsh-theme-netease-red — 宿主侧插件（DSH 0.2.2-rc.1+ 原生适配 · 船板风 Token 消耗分析 v0.1.3）
  *
- * 新增自动更新检测：
- * - 设置项 `autoUpdateCheck`（默认 true，可在设置页随时一键关闭）
- * - `GET /netease-red/update-check`：查询 GitHub Releases 最新版本（6 小时内存缓存，?force=1 强制刷新，5s 超时防卡死）
+ * - 活跃会话：`ctx.sessions.list()` + `session.snapshotEvents()`（按 `session.seq` 增量缓存）
+ * - 历史会话：`ctx.sessionPersistence.list()` + `open(id, 'read') -> handle.read() -> handle.close()`（按 `revision` 增量缓存）
+ * - 自动按模型名称推断上下文窗口上限（无需手工选择 64K/128K/200K/1M）
+ * - 输出近 26 周（182 天）逐日贡献网格数据、加权等效消耗、活跃连续天数、按模型/提供商汇总与耗时毫秒数
  */
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.1';
+const PLUGIN_VERSION = '0.1.3';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
@@ -16,11 +17,42 @@ const RELEASE_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases`;
 const UPDATE_CACHE_TTL_MS = 6 * 3600 * 1000;
 
 const DAY_MS = 86400000;
-const CACHE_TTL_MS = 10000;
+const CACHE_TTL_MS = 8000;
+const LIST_TTL_MS = 15000;
 const DISK_CONCURRENCY = 6;
 
 function nonNeg(value) {
-	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+	const n = Number(value);
+	return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** 根据模型名自动推断上下文窗口大小（tokens） */
+export function inferContextWindow(modelName) {
+	const m = String(modelName || '').toLowerCase();
+	if (!m || m === 'unknown') return 128000;
+	if (/1m|1000k|gemini|v4\.1|flash|deepseek-v4/.test(m)) return 1000000;
+	if (/kimi-k[23]|256k/.test(m)) return 256000;
+	if (/claude|sonnet|opus|haiku|gpt-5|gpt-4\.1|o3|o4|200k/.test(m)) return 200000;
+	if (/64k|deepseek-r1-distill/.test(m)) return 64000;
+	return 128000;
+}
+
+function inferProvider(modelName, rawProvider) {
+	if (rawProvider && rawProvider !== 'unknown') return rawProvider;
+	const m = String(modelName || '').toLowerCase();
+	if (m.includes('deepseek')) return 'DeepSeek';
+	if (m.includes('gemini')) return 'Gemini';
+	if (m.includes('claude')) return 'Claude';
+	if (m.includes('gpt') || /^o[134]/.test(m)) return 'OpenAI';
+	if (m.includes('kimi')) return 'Kimi';
+	if (m.includes('qwen')) return 'Qwen';
+	if (m.includes('glm')) return 'GLM';
+	return 'Local / Other';
+}
+
+/** 船板风加权等效消耗：未命中输入×1 + 缓存命中×0.1 + 缓存写入×1.25 + 输出×4 */
+function calcWeighted(uncached, cacheRead, cacheWrite, output) {
+	return Math.round(uncached + cacheRead * 0.1 + cacheWrite * 1.25 + output * 4);
 }
 
 function parseSemver(v) {
@@ -48,48 +80,22 @@ function localDayKey(ts) {
 	return `${y}-${m}-${day}`;
 }
 
-function windowDefs(now) {
-	const today = new Date(now);
-	today.setHours(0, 0, 0, 0);
-	return [
-		{ id: 'all', from: 0 },
-		{ id: 'today', from: today.getTime() },
-		{ id: '3d', from: now - 3 * DAY_MS },
-		{ id: '7d', from: now - 7 * DAY_MS },
-		{ id: '15d', from: now - 15 * DAY_MS },
-		{ id: '30d', from: now - 30 * DAY_MS },
-		{ id: '180d', from: now - 180 * DAY_MS }
-	];
-}
-
-function resolveModelName(ev, fallbackModel) {
+function resolveModelAndProvider(ev, fallbackModel) {
 	const d = ev && ev.data ? ev.data : {};
-	const candidate =
+	const src = d.message && d.message.source ? d.message.source : {};
+	const modelCand =
+		src.model ||
 		d.model ||
 		d.modelId ||
 		(d.usage && (d.usage.model || d.usage.modelId)) ||
-		(d.provider && d.modelName ? `${d.provider}/${d.modelName}` : '') ||
 		fallbackModel;
-	return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : 'unknown';
-}
-
-function snapshotStamp(header) {
-	if (!header || typeof header !== 'object') return '';
-	const parts = [
-		header.updatedAt,
-		header.lastModified,
-		header.mtime,
-		header.eventCount,
-		header.size,
-		header.revision,
-		header.version
-	];
-	const sig = parts.filter((x) => x !== void 0 && x !== null).join(':');
-	return sig || 'static';
+	const model = typeof modelCand === 'string' && modelCand.trim() ? modelCand.trim() : 'unknown';
+	const provider = inferProvider(model, typeof src.provider === 'string' ? src.provider.trim() : '');
+	return { model, provider };
 }
 
 function collectSessionSamples(sessionMeta, events) {
-	const lastByStep = new Map();
+	const samples = [];
 	let latestModel = sessionMeta.model || '';
 	let lastContextInput = 0;
 	let lastEventTime = 0;
@@ -108,201 +114,217 @@ function collectSessionSamples(sessionMeta, events) {
 		const usage = ev.data && ev.data.usage;
 		if (typeof usage !== 'object' || usage === null) continue;
 
-		const input = usage.inputTokens;
-		const output = usage.outputTokens;
-		if (typeof input !== 'number' || !Number.isFinite(input) || input < 0) continue;
-		if (typeof output !== 'number' || !Number.isFinite(output) || output < 0) continue;
+		const cacheMiss = nonNeg(usage.inputTokens);
+		const cacheRead = nonNeg(usage.cacheReadTokens);
+		const cacheWrite = nonNeg(usage.cacheWriteTokens);
+		const output = nonNeg(usage.outputTokens);
+		const reasoning = nonNeg(usage.reasoningTokens);
+		if (cacheMiss === 0 && cacheRead === 0 && cacheWrite === 0 && output === 0) continue;
 
-		const model = resolveModelName(ev, latestModel);
+		const { model, provider } = resolveModelAndProvider(ev, latestModel);
 		if (model !== 'unknown') latestModel = model;
 
-		const turn = ev.data && ev.data.turn !== void 0 ? ev.data.turn : '0';
-		const step = ev.data && ev.data.step !== void 0 ? ev.data.step : String(lastByStep.size);
-		const time = typeof ev.time === 'number' && Number.isFinite(ev.time) ? ev.time : Date.now();
+		const rawTime = typeof ev.time === 'string' ? Date.parse(ev.time) : Number(ev.time);
+		const time = Number.isFinite(rawTime) && rawTime > 0 ? rawTime : (sessionMeta.createdAt || Date.now());
 
-		lastByStep.set(`${String(turn)}:${String(step)}`, {
+		samples.push({
 			sessionId: sessionMeta.id,
 			sessionTitle: sessionMeta.title,
 			isSubagent: sessionMeta.isSubagent,
 			model,
+			provider,
 			time,
-			usage
+			day: localDayKey(time),
+			cacheMiss,
+			cacheRead,
+			cacheWrite,
+			output,
+			reasoning
 		});
 
 		if (time >= lastEventTime) {
 			lastEventTime = time;
-			lastContextInput = input + nonNeg(usage.cacheWriteTokens);
+			lastContextInput = cacheMiss + cacheRead + cacheWrite;
 		}
 	}
 
 	return {
-		samples: [...lastByStep.values()],
+		samples,
 		lastContextInput,
 		lastEventTime,
 		latestModel: latestModel || 'unknown'
 	};
 }
 
-function aggregate(now, allSamples, sessionSummaries) {
-	const windows = windowDefs(now).map((w) => ({
-		...w,
-		uncached: 0,
-		cacheRead: 0,
-		cacheWrite: 0,
-		output: 0,
-		reasoning: 0,
-		requests: 0,
-		cacheHitRequests: 0
-	}));
-
+function aggregate(now, allSamples, sessionSummaries, titleMap, totalScannedSessions, elapsedMs) {
+	// 近 26 周（182 天）逐日桶，供船板风贡献网格 + 近 14 日趋势图复用
 	const dailyMap = new Map();
 	const todayStart = new Date(now);
 	todayStart.setHours(0, 0, 0, 0);
-	for (let i = 13; i >= 0; i--) {
-		const key = localDayKey(todayStart.getTime() - i * DAY_MS);
+	const todayKey = localDayKey(todayStart.getTime());
+
+	for (let i = 181; i >= 0; i--) {
+		const ts = todayStart.getTime() - i * DAY_MS;
+		const key = localDayKey(ts);
 		dailyMap.set(key, {
 			date: key,
+			ts,
 			uncachedInputTokens: 0,
 			cacheReadTokens: 0,
 			cacheWriteTokens: 0,
 			outputTokens: 0,
+			reasoningTokens: 0,
 			totalTokens: 0,
+			netTokens: 0,
+			weightedTokens: 0,
 			requests: 0
 		});
 	}
 
-	const modelMap = new Map();
+	// 按 (day, model, provider) 聚合紧凑切片，供前端任意组合筛选（时间窗 × 点击日期 × 点击模型）瞬时联动！
+	const sliceMap = new Map();
 	const sessionMap = new Map();
 	let allTotalTokens = 0;
 
-	for (const sample of allSamples) {
-		const cacheRead = nonNeg(sample.usage.cacheReadTokens);
-		const cacheWrite = nonNeg(sample.usage.cacheWriteTokens);
-		const uncached = Math.max(0, sample.usage.inputTokens - cacheRead);
-		const output = Math.max(0, sample.usage.outputTokens);
-		const reasoning = nonNeg(sample.usage.reasoningTokens);
-		const input = uncached + cacheRead + cacheWrite;
-		const total = input + output;
+	for (const s of allSamples) {
+		const input = s.cacheMiss + s.cacheRead + s.cacheWrite;
+		const total = input + s.output;
+		const net = s.cacheMiss + s.output;
+		const weighted = calcWeighted(s.cacheMiss, s.cacheRead, s.cacheWrite, s.output);
 		allTotalTokens += total;
 
-		for (const w of windows) {
-			if (sample.time < w.from) continue;
-			w.uncached += uncached;
-			w.cacheRead += cacheRead;
-			w.cacheWrite += cacheWrite;
-			w.output += output;
-			w.reasoning += reasoning;
-			w.requests += 1;
-			if (cacheRead > 0) w.cacheHitRequests += 1;
-		}
-
-		const dayBucket = dailyMap.get(localDayKey(sample.time));
+		const dayBucket = dailyMap.get(s.day);
 		if (dayBucket) {
-			dayBucket.uncachedInputTokens += uncached;
-			dayBucket.cacheReadTokens += cacheRead;
-			dayBucket.cacheWriteTokens += cacheWrite;
-			dayBucket.outputTokens += output;
+			dayBucket.uncachedInputTokens += s.cacheMiss;
+			dayBucket.cacheReadTokens += s.cacheRead;
+			dayBucket.cacheWriteTokens += s.cacheWrite;
+			dayBucket.outputTokens += s.output;
+			dayBucket.reasoningTokens += s.reasoning;
 			dayBucket.totalTokens += total;
+			dayBucket.netTokens += net;
+			dayBucket.weightedTokens += weighted;
 			dayBucket.requests += 1;
 		}
 
-		let mRow = modelMap.get(sample.model);
-		if (!mRow) {
-			mRow = {
-				model: sample.model,
-				uncachedInputTokens: 0,
-				cacheReadTokens: 0,
-				cacheWriteTokens: 0,
-				outputTokens: 0,
-				inputTokens: 0,
-				totalTokens: 0,
+		const sk = `${s.day}|${s.model}|${s.provider}`;
+		let sl = sliceMap.get(sk);
+		if (!sl) {
+			sl = {
+				date: s.day,
+				ts: s.time,
+				model: s.model,
+				provider: s.provider,
+				uncached: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				output: 0,
+				reasoning: 0,
 				requests: 0
 			};
-			modelMap.set(sample.model, mRow);
+			sliceMap.set(sk, sl);
 		}
-		mRow.uncachedInputTokens += uncached;
-		mRow.cacheReadTokens += cacheRead;
-		mRow.cacheWriteTokens += cacheWrite;
-		mRow.outputTokens += output;
-		mRow.inputTokens += input;
-		mRow.totalTokens += total;
-		mRow.requests += 1;
+		sl.uncached += s.cacheMiss;
+		sl.cacheRead += s.cacheRead;
+		sl.cacheWrite += s.cacheWrite;
+		sl.output += s.output;
+		sl.reasoning += s.reasoning;
+		sl.requests += 1;
+		if (s.time > sl.ts) sl.ts = s.time;
 
-		let sRow = sessionMap.get(sample.sessionId);
+		let sRow = sessionMap.get(s.sessionId);
 		if (!sRow) {
+			const resolvedTitle = (titleMap && titleMap.get(s.sessionId)) || s.sessionTitle || s.sessionId.slice(0, 12);
 			sRow = {
-				id: sample.sessionId,
-				title: sample.sessionTitle || sample.sessionId.slice(0, 12),
-				model: sample.model,
-				isSubagent: Boolean(sample.isSubagent),
+				id: s.sessionId,
+				title: resolvedTitle,
+				model: s.model,
+				provider: s.provider,
+				isSubagent: Boolean(s.isSubagent),
+				uncached: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
 				inputTokens: 0,
 				outputTokens: 0,
-				cacheReadTokens: 0,
 				totalTokens: 0,
+				weightedTokens: 0,
 				requests: 0,
-				lastTime: sample.time
+				contextTokens: 0,
+				contextLimit: inferContextWindow(s.model),
+				lastTime: s.time,
+				lastDay: s.day
 			};
-			sessionMap.set(sample.sessionId, sRow);
+			sessionMap.set(s.sessionId, sRow);
 		}
+		sRow.uncached += s.cacheMiss;
+		sRow.cacheRead += s.cacheRead;
+		sRow.cacheWrite += s.cacheWrite;
 		sRow.inputTokens += input;
-		sRow.outputTokens += output;
-		sRow.cacheReadTokens += cacheRead;
+		sRow.outputTokens += s.output;
 		sRow.totalTokens += total;
+		sRow.weightedTokens += weighted;
 		sRow.requests += 1;
-		if (sample.time >= sRow.lastTime) {
-			sRow.lastTime = sample.time;
-			sRow.model = sample.model;
+		if (s.time >= sRow.lastTime) {
+			sRow.lastTime = s.time;
+			sRow.lastDay = s.day;
+			sRow.model = s.model;
+			sRow.provider = s.provider;
+			sRow.contextLimit = inferContextWindow(s.model);
 		}
 	}
 
-	const formattedWindows = windows.map((w) => {
-		const input = w.uncached + w.cacheRead + w.cacheWrite;
-		return {
-			id: w.id,
-			from: w.from,
-			to: now,
-			totalTokens: input + w.output,
-			inputTokens: input,
-			outputTokens: w.output,
-			uncachedInputTokens: w.uncached,
-			cacheReadTokens: w.cacheRead,
-			cacheWriteTokens: w.cacheWrite,
-			reasoningTokens: w.reasoning,
-			requests: w.requests,
-			cacheHitRequests: w.cacheHitRequests,
-			cacheHitPercent: input > 0 ? Math.round((w.cacheRead / input) * 100) : 0
-		};
-	});
+	for (const sum of sessionSummaries) {
+		const row = sessionMap.get(sum.id);
+		if (row) {
+			row.contextTokens = sum.lastContextInput;
+			row.contextLimit = inferContextWindow(row.model);
+		}
+	}
 
-	const models = [...modelMap.values()]
-		.sort((a, b) => b.totalTokens - a.totalTokens)
-		.map((m) => ({
-			...m,
-			cacheHitPercent: m.inputTokens > 0 ? Math.round((m.cacheReadTokens / m.inputTokens) * 100) : 0,
-			sharePercent: allTotalTokens > 0 ? Math.round((m.totalTokens / allTotalTokens) * 1000) / 10 : 0
-		}));
+	// 计算今日快捷汇总（供底栏胶囊即时读取）
+	const todayBucket = dailyMap.get(todayKey) || {
+		uncachedInputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+		outputTokens: 0, totalTokens: 0, weightedTokens: 0, requests: 0
+	};
+	const todayInput = todayBucket.uncachedInputTokens + todayBucket.cacheReadTokens + todayBucket.cacheWriteTokens;
+	const todaySummary = {
+		totalTokens: todayBucket.totalTokens,
+		weightedTokens: todayBucket.weightedTokens,
+		inputTokens: todayInput,
+		outputTokens: todayBucket.outputTokens,
+		cacheReadTokens: todayBucket.cacheReadTokens,
+		cacheHitPercent: todayInput > 0 ? Math.round((todayBucket.cacheReadTokens / todayInput) * 100) : 0,
+		requests: todayBucket.requests
+	};
 
 	const sessionsList = [...sessionMap.values()].map((s) => ({
 		...s,
-		cacheHitPercent: s.inputTokens > 0 ? Math.round((s.cacheReadTokens / s.inputTokens) * 100) : 0
+		cacheHitPercent: s.inputTokens > 0 ? Math.round((s.cacheRead / s.inputTokens) * 100) : 0
 	}));
 
 	const topSessions = [...sessionsList]
-		.sort((a, b) => b.totalTokens - a.totalTokens)
-		.slice(0, 12);
+		.sort((a, b) => b.weightedTokens - a.weightedTokens)
+		.slice(0, 15);
+
+	const sessionsById = {};
+	for (const s of sessionsList) {
+		sessionsById[s.id] = {
+			id: s.id,
+			model: s.model,
+			contextTokens: s.contextTokens,
+			contextLimit: s.contextLimit,
+			totalTokens: s.totalTokens,
+			inputTokens: s.inputTokens,
+			outputTokens: s.outputTokens,
+			cacheHitPercent: s.cacheHitPercent,
+			requests: s.requests
+		};
+	}
 
 	let mainSessionCount = 0;
 	let subagentSessionCount = 0;
-	let mainSessionTokens = 0;
-	let subagentSessionTokens = 0;
 	for (const s of sessionsList) {
-		if (s.isSubagent) {
-			subagentSessionCount += 1;
-			subagentSessionTokens += s.totalTokens;
-		} else {
-			mainSessionCount += 1;
-			mainSessionTokens += s.totalTokens;
-		}
+		if (s.isSubagent) subagentSessionCount += 1;
+		else mainSessionCount += 1;
 	}
 
 	let activeSession = null;
@@ -313,12 +335,15 @@ function aggregate(now, allSamples, sessionSummaries) {
 		}
 		if (latest && latest.lastEventTime > 0) {
 			const agg = sessionMap.get(latest.id);
+			const model = (agg && agg.model) || latest.latestModel;
 			activeSession = {
 				id: latest.id,
-				title: latest.title,
-				model: latest.latestModel,
+				title: (agg && agg.title) || latest.title,
+				model,
 				contextTokens: latest.lastContextInput,
+				contextLimit: inferContextWindow(model),
 				totalTokens: agg ? agg.totalTokens : 0,
+				inputTokens: agg ? agg.inputTokens : 0,
 				outputTokens: agg ? agg.outputTokens : 0,
 				cacheHitPercent: agg ? agg.cacheHitPercent : 0,
 				requests: agg ? agg.requests : 0,
@@ -328,16 +353,19 @@ function aggregate(now, allSamples, sessionSummaries) {
 	}
 
 	return {
-		windows: formattedWindows,
-		daily: [...dailyMap.values()],
-		models,
+		todayKey,
+		today: todaySummary,
+		daily182: [...dailyMap.values()],
+		slices: [...sliceMap.values()],
 		topSessions,
-		sessionSplit: {
-			totalSessions: sessionsList.length,
+		sessionsById,
+		meta: {
+			scannedSessions: totalScannedSessions,
+			attributedSessions: sessionsList.length,
 			mainSessionCount,
 			subagentSessionCount,
-			mainSessionTokens,
-			subagentSessionTokens
+			totalRequests: allSamples.length,
+			elapsedMs: Math.round(elapsedMs * 100) / 100
 		},
 		activeSession,
 		_allTotalTokens: allTotalTokens
@@ -351,20 +379,16 @@ function makeSettingsSchema() {
 		dict: {
 			statsEnabled: { type: 'boolean', default: true },
 			capsuleEnabled: { type: 'boolean', default: true },
-			autoUpdateCheck: { type: 'boolean', default: true },
-			contextWindowLimit: { type: 'number', default: 128000 }
+			autoUpdateCheck: { type: 'boolean', default: true }
 		},
 		meta: {}
 	};
 	const schema = (value) => {
 		const s = value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {};
-		const limitRaw = Number(s.contextWindowLimit);
-		const contextWindowLimit = Number.isFinite(limitRaw) && limitRaw >= 8192 && limitRaw <= 2000000 ? Math.round(limitRaw) : 128000;
 		return {
 			statsEnabled: s.statsEnabled === void 0 ? true : Boolean(s.statsEnabled),
 			capsuleEnabled: s.capsuleEnabled === void 0 ? true : Boolean(s.capsuleEnabled),
-			autoUpdateCheck: s.autoUpdateCheck === void 0 ? true : Boolean(s.autoUpdateCheck),
-			contextWindowLimit
+			autoUpdateCheck: s.autoUpdateCheck === void 0 ? true : Boolean(s.autoUpdateCheck)
 		};
 	};
 	schema.type = 'object';
@@ -411,7 +435,8 @@ function mountWebStats(webCtx, getConnection) {
 	let cached = { at: 0, json: null, etag: '', payload: null };
 	let invalidated = true;
 	let inflight = null;
-	const diskSessionCache = new Map();
+	let listMemo = { at: 0, value: null };
+	const sessionFoldCache = new Map();
 
 	let updateCache = { at: 0, result: null };
 	let updateInflight = null;
@@ -419,19 +444,24 @@ function mountWebStats(webCtx, getConnection) {
 	let fallbackConfig = {
 		statsEnabled: true,
 		capsuleEnabled: true,
-		autoUpdateCheck: true,
-		contextWindowLimit: 128000
+		autoUpdateCheck: true
 	};
 	let scope = null;
+
+	const warn = (msg) => {
+		try {
+			if (webCtx.logger && typeof webCtx.logger.warn === 'function') {
+				webCtx.logger.warn(msg);
+			}
+		} catch {}
+	};
 
 	try {
 		if (webCtx.settings && typeof webCtx.settings.register === 'function') {
 			scope = webCtx.settings.register('netease-red-theme', makeSettingsSchema());
 		}
 	} catch (err) {
-		if (webCtx.logger && typeof webCtx.logger.warn === 'function') {
-			webCtx.logger.warn(`netease-red-theme: settings register fallback: ${String(err)}`);
-		}
+		warn(`netease-red-theme: settings register fallback: ${String(err)}`);
 	}
 
 	const getConfig = () => {
@@ -440,12 +470,67 @@ function mountWebStats(webCtx, getConnection) {
 			return {
 				statsEnabled: cfg.statsEnabled !== false,
 				capsuleEnabled: cfg.capsuleEnabled !== false,
-				autoUpdateCheck: cfg.autoUpdateCheck !== false,
-				contextWindowLimit: typeof cfg.contextWindowLimit === 'number' && cfg.contextWindowLimit >= 8192 ? cfg.contextWindowLimit : 128000
+				autoUpdateCheck: cfg.autoUpdateCheck !== false
 			};
 		} catch {
 			return { ...fallbackConfig };
 		}
+	};
+
+	const readPersistedEvents = async (id) => {
+		const sp = webCtx.sessionPersistence;
+		if (!sp) return [];
+		if (typeof sp.open === 'function') {
+			const handle = await sp.open(id, 'read');
+			try {
+				const res = await handle.read();
+				return (res && Array.isArray(res.events)) ? res.events : [];
+			} finally {
+				try {
+					if (handle && typeof handle.close === 'function') await handle.close();
+				} catch {}
+			}
+		}
+		if (typeof sp.inspect === 'function') {
+			const res = await sp.inspect(id);
+			return (res && Array.isArray(res.events)) ? res.events : [];
+		}
+		return [];
+	};
+
+	const listPersistedSnapshots = async () => {
+		const now = Date.now();
+		if (listMemo.value && now - listMemo.at < LIST_TTL_MS) return listMemo.value;
+		const sp = webCtx.sessionPersistence;
+		if (!sp) return [];
+		try {
+			let value = [];
+			if (typeof sp.list === 'function') {
+				value = await sp.list();
+			} else if (typeof sp.listSnapshots === 'function') {
+				value = await sp.listSnapshots();
+			}
+			listMemo = { at: now, value: Array.isArray(value) ? value : [] };
+			return listMemo.value;
+		} catch (error) {
+			warn(`netease-red-theme: sessionPersistence list failed: ${String(error)}`);
+			return listMemo.value || [];
+		}
+	};
+
+	const readTitles = async (ids) => {
+		const titleMap = new Map();
+		try {
+			const query = typeof webCtx.get === 'function' ? webCtx.get('sessionQuery') : null;
+			if (!query || typeof query.readTitleSnapshots !== 'function' || ids.length === 0) return titleMap;
+			const rows = await query.readTitleSnapshots(ids.slice(0, 60));
+			if (Array.isArray(rows)) {
+				for (const item of rows) {
+					if (item && item.id && item.title) titleMap.set(String(item.id), String(item.title));
+				}
+			}
+		} catch {}
+		return titleMap;
 	};
 
 	const checkUpdate = async (force) => {
@@ -539,87 +624,93 @@ function mountWebStats(webCtx, getConnection) {
 	const gather = async () => {
 		const samples = [];
 		const summaries = [];
-		const liveIds = new Set();
+		const liveMap = new Map();
 
 		try {
 			const live = webCtx.sessions && typeof webCtx.sessions.list === 'function' ? webCtx.sessions.list() : [];
 			for (const session of live) {
 				if (!session || !session.id) continue;
-				liveIds.add(session.id);
-				const meta = {
-					id: session.id,
-					title: session.title || session.name || session.id.slice(0, 12),
-					model: session.model || '',
-					isSubagent: Boolean(session.parentId || session.parentSessionId || session.kind === 'subagent')
-				};
-				const res = collectSessionSamples(meta, session.events);
-				samples.push(...res.samples);
-				summaries.push({ id: meta.id, title: meta.title, ...res });
-				diskSessionCache.delete(session.id);
+				liveMap.set(String(session.id), session);
 			}
 		} catch (error) {
-			if (webCtx.logger && typeof webCtx.logger.warn === 'function') {
-				webCtx.logger.warn(`netease-red-theme: sessions.list failed: ${String(error)}`);
-			}
+			warn(`netease-red-theme: sessions.list failed: ${String(error)}`);
 		}
 
-		let snapshots = [];
-		try {
-			if (webCtx.sessionPersistence && typeof webCtx.sessionPersistence.listSnapshots === 'function') {
-				snapshots = await webCtx.sessionPersistence.listSnapshots();
-			}
-		} catch (error) {
-			if (webCtx.logger && typeof webCtx.logger.warn === 'function') {
-				webCtx.logger.warn(`netease-red-theme: listSnapshots failed: ${String(error)}`);
-			}
-		}
+		const snapshots = await listPersistedSnapshots();
+		const entries = [];
+		const seen = new Set();
 
-		const presentDiskIds = new Set();
-		const toInspect = [];
-
-		for (const snapshot of snapshots) {
-			const header = snapshot && snapshot.header ? snapshot.header : snapshot;
-			if (!header || !header.id || liveIds.has(header.id)) continue;
-			presentDiskIds.add(header.id);
-			const stamp = snapshotStamp(header);
-			const hit = diskSessionCache.get(header.id);
-			if (hit && hit.stamp === stamp) {
-				samples.push(...hit.res.samples);
-				summaries.push({ id: hit.meta.id, title: hit.meta.title, ...hit.res });
-			} else {
-				toInspect.push({ header, stamp });
-			}
-		}
-
-		for (const key of diskSessionCache.keys()) {
-			if (!presentDiskIds.has(key) && !liveIds.has(key)) {
-				diskSessionCache.delete(key);
-			}
-		}
-
-		if (webCtx.sessionPersistence && typeof webCtx.sessionPersistence.inspect === 'function') {
-			await mapConcurrent(toInspect, DISK_CONCURRENCY, async ({ header, stamp }) => {
-				try {
-					const inspection = await webCtx.sessionPersistence.inspect(header.id);
-					const meta = {
-						id: header.id,
-						title: header.title || header.name || header.id.slice(0, 12),
-						model: header.model || '',
-						isSubagent: Boolean(header.parentId || header.parentSessionId || header.kind === 'subagent')
-					};
-					const res = collectSessionSamples(meta, inspection && inspection.events);
-					diskSessionCache.set(header.id, { stamp, meta, res });
-					samples.push(...res.samples);
-					summaries.push({ id: meta.id, title: meta.title, ...res });
-				} catch (error) {
-					if (webCtx.logger && typeof webCtx.logger.warn === 'function') {
-						webCtx.logger.warn(`netease-red-theme: inspect ${header.id} failed: ${String(error)}`);
-					}
-				}
+		for (const snap of snapshots) {
+			const header = snap && snap.header ? snap.header : snap;
+			if (!header || !header.id) continue;
+			const id = String(header.id);
+			seen.add(id);
+			entries.push({
+				id,
+				header,
+				revision: snap && snap.revision !== void 0 ? String(snap.revision) : String(header.updatedAt || 'static')
 			});
 		}
 
-		return { samples, summaries };
+		for (const [id, session] of liveMap) {
+			if (!seen.has(id)) {
+				entries.push({
+					id,
+					header: (session && session.header) || session,
+					revision: 'live'
+				});
+			}
+		}
+
+		const activeIds = new Set(entries.map((e) => e.id));
+		for (const key of sessionFoldCache.keys()) {
+			if (!activeIds.has(key)) sessionFoldCache.delete(key);
+		}
+
+		await mapConcurrent(entries, DISK_CONCURRENCY, async (entry) => {
+			try {
+				const liveSession = liveMap.get(entry.id);
+				const cacheKey = liveSession
+					? `live:${liveSession.seq !== void 0 ? liveSession.seq : Date.now()}`
+					: `rev:${entry.revision}`;
+
+				const hit = sessionFoldCache.get(entry.id);
+				if (hit && hit.key === cacheKey) {
+					samples.push(...hit.res.samples);
+					summaries.push({ id: hit.meta.id, title: hit.meta.title, ...hit.res });
+					return;
+				}
+
+				let events = [];
+				if (liveSession) {
+					if (typeof liveSession.snapshotEvents === 'function') {
+						events = liveSession.snapshotEvents();
+					} else if (Array.isArray(liveSession.events)) {
+						events = liveSession.events;
+					}
+				} else {
+					events = await readPersistedEvents(entry.id);
+				}
+
+				const h = entry.header || {};
+				const meta = {
+					id: entry.id,
+					title: h.title || h.name || entry.id.slice(0, 12),
+					model: h.model || '',
+					createdAt: Number(h.createdAt) || 0,
+					isSubagent: Boolean(h.parentId || h.parentSession || h.parentSessionId || h.origin === 'subagent' || h.kind === 'subagent')
+				};
+				const res = collectSessionSamples(meta, events);
+				sessionFoldCache.set(entry.id, { key: cacheKey, meta, res });
+				samples.push(...res.samples);
+				summaries.push({ id: meta.id, title: meta.title, ...res });
+			} catch (error) {
+				warn(`netease-red-theme: summarize ${entry.id} failed: ${String(error)}`);
+			}
+		});
+
+		const titleMap = await readTitles(entries.map((e) => e.id));
+		return { samples, summaries, titleMap, totalScannedSessions: entries.length };
 	};
 
 	const computeSnapshot = async () => {
@@ -628,7 +719,7 @@ function mountWebStats(webCtx, getConnection) {
 		if (!config.statsEnabled) {
 			const payload = { enabled: false, version: PLUGIN_VERSION, config, generatedAt: now };
 			const json = JSON.stringify(payload);
-			const etag = `W/"off-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.contextWindowLimit}"`;
+			const etag = `W/"off-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}"`;
 			return { payload, json, etag };
 		}
 		if (cached.payload !== null && !invalidated && now - cached.at < CACHE_TTL_MS) {
@@ -638,8 +729,10 @@ function mountWebStats(webCtx, getConnection) {
 
 		inflight = (async () => {
 			try {
-				const { samples, summaries } = await gather();
-				const agg = aggregate(now, samples, summaries);
+				const t0 = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+				const { samples, summaries, titleMap, totalScannedSessions } = await gather();
+				const t1 = typeof performance !== 'undefined' && performance.now ? performance.now() : Date.now();
+				const agg = aggregate(now, samples, summaries, titleMap, totalScannedSessions, Math.max(0.1, t1 - t0));
 				const totalSig = agg._allTotalTokens;
 				delete agg._allTotalTokens;
 				const payload = {
@@ -651,7 +744,7 @@ function mountWebStats(webCtx, getConnection) {
 				};
 				const json = JSON.stringify(payload);
 				const activeSig = payload.activeSession ? `${payload.activeSession.id}:${payload.activeSession.contextTokens}` : 'none';
-				const etag = `W/"${totalSig}-${agg.sessionSplit.totalSessions}-${activeSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.contextWindowLimit}"`;
+				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${activeSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}"`;
 				cached = { at: now, payload, json, etag };
 				invalidated = false;
 				return cached;
@@ -781,9 +874,6 @@ function mountWebStats(webCtx, getConnection) {
 				if (typeof parsed.statsEnabled === 'boolean') next.statsEnabled = parsed.statsEnabled;
 				if (typeof parsed.capsuleEnabled === 'boolean') next.capsuleEnabled = parsed.capsuleEnabled;
 				if (typeof parsed.autoUpdateCheck === 'boolean') next.autoUpdateCheck = parsed.autoUpdateCheck;
-				if (typeof parsed.contextWindowLimit === 'number' && Number.isFinite(parsed.contextWindowLimit)) {
-					next.contextWindowLimit = Math.max(8192, Math.min(2000000, Math.round(parsed.contextWindowLimit)));
-				}
 				fallbackConfig = next;
 				if (scope && typeof scope.update === 'function') {
 					await scope.update(next);
@@ -801,12 +891,10 @@ function mountWebStats(webCtx, getConnection) {
 export function apply(ctx) {
 	let connectionRef = null;
 	if (typeof ctx.inject === 'function') {
-		// 可选注入 connection（仅用于 POST 配置路由的 Host/Origin 安全围栏）
 		ctx.inject(['connection'], (connCtx) => {
 			connectionRef = connCtx.connection;
 			connCtx.effect(() => () => { connectionRef = null; });
 		});
-		// 完整注入四个核心服务，严格遵守 Cordis 4.x 属性访问契约（杜绝 cannot get property without inject 报错）
 		ctx.inject(['sessions', 'sessionPersistence', 'webServer', 'settings'], (webCtx) => {
 			mountWebStats(webCtx, () => connectionRef);
 		});
