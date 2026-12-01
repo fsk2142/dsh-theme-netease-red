@@ -21,7 +21,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.12', 'package.json version 应为 0.1.12');
+assert.equal(pkg.version, '0.1.13', 'package.json version 应为 0.1.13');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
@@ -644,7 +644,7 @@ rejectReason = null;
 // 诊断日志端点校验：返回版本、缓存大小与有界日志数组，不含敏感内容
 const diagRes = await invokeReq('/netease-red/diag');
 assert.equal(diagRes.status, 200, '/netease-red/diag 应返回 200');
-assert.equal(diagRes.json.version, '0.1.12');
+assert.equal(diagRes.json.version, '0.1.13');
 assert.ok(Array.isArray(diagRes.json.logs) && diagRes.json.logs.length > 0, '/netease-red/diag 应记录启动与聚合诊断日志');
 assert.ok(diagRes.json.caches && typeof diagRes.json.caches.liveStreamMapSize === 'number');
 
@@ -702,9 +702,12 @@ assert.ok(clientCode.includes('--ncm-composer-bezel') && clientCode.includes('#F
 assert.ok(clientCode.includes('data-ncm-play-btn="play"') && clientCode.includes('data-ncm-play-btn="stop"'), '应包含播放/暂停发送键样式');
 assert.ok(clientCode.includes('ncm-bar-wave') && clientCode.includes('data-ncm-streaming="1"'), '应包含流式音浪流光与黑胶加速规则');
 assert.ok(clientCode.includes('width: 448px'), '弹卡宽度应加大至 448px 防止底行折行');
-assert.ok(clientCode.includes('border-radius: 0 0 14px 14px') && clientCode.includes('--ncm-composer-w') && clientCode.includes(':focus-within) .ncm-capsule-pill'), '底栏胶囊应与输入框等宽并在聚焦输入时同步变红');
+assert.ok(clientCode.includes('border-radius: 0 0 14px 14px') && clientCode.includes('justify-content: center') && clientCode.includes(':focus-within) .ncm-capsule-pill'), '底栏胶囊应保持紧凑居中并在聚焦输入时同步变红，42 根频谱条居中发散');
 assert.ok(clientCode.includes('%23D4A673'), '折叠态工作区图标应采用与 icon.svg 同款的竖向牛皮纸袋黑胶样式');
 assert.ok(clientCode.includes('ncm-tool-pulse') && clientCode.includes('ncm-heart-pop') && clientCode.includes('blockquote'), '应包含工具音轨脉动、乐评引用块与红心点赞动效');
+const hostSrcCheck = readFileSync(join(root, 'src/index.js'), 'utf8');
+assert.ok(!hostSrcCheck.includes('if (isStreaming && live)'), '已彻底清理 collectSessionSamples 中的流式死代码分支');
+assert.ok(clientCode.includes('云村律动术语对照') && clientCode.includes('openPluginSettingsPage') && clientCode.includes('加权律动') && clientCode.includes('总音符'), '律动统计应包含 ? 术语对照卡、⚙ 插件设置跳转与完整音乐词条');
 assert.ok(clientCode.includes('正在编曲中 ♪') && clientCode.includes('启用乐队') && clientCode.includes('每日律动日历') && clientCode.includes('按曲目统计'), '应包含正在编曲中、曲目/音质/启用乐队与听歌风律动统计文案');
 assert.ok(clientCode.includes('/netease-red/diag') && clientCode.includes('导出日志'), '客户端应包含一键导出诊断日志按钮');
 assert.ok(clientCode.includes('ncm-eq-dock') && clientCode.includes('ncm-spectrum-bar') && clientCode.includes('barCount = 42') && clientCode.includes('data-ncm-now-playing="1"') && clientCode.includes('data-ncm-track-hdr="1"'), '应包含跳动条形频谱光条、正在播放呼吸条与代码块音轨栏样式');
@@ -717,17 +720,34 @@ assert.ok(readme.includes('TTFT') && readme.includes('Token Saver') && readme.in
 assert.ok(readme.includes('半年 | 一年') && !readme.includes('90天 | 全部'), 'README 时间窗文案应为「半年 | 一年」');
 assert.ok(!clientCode.includes('9999'), '客户端时间窗上限应与 182 天口径一致，不再使用 9999');
 
-// P2-18: README 引用的本地脚本必须真实存在（防止删脚本后留下断链）
+// =========================================================================
+// P2-18: README 中出现的本地脚本引用必须真实存在，且已废弃脚本不得再被提及
+// （历史上曾三次出现「删了脚本但 README 仍教用户执行」的断链，这条断言用于永久防回归）
+// =========================================================================
 {
-	// 抓取 README 中所有 ```powershell 代码块里以 .\ 开头的本地脚本引用
-	const referenced = [...readme.matchAll(/\\\\?\.?(\/)?([\w.-]+\.(?:ps1|bat|cmd))/g)].map((m) => m[2]);
-	const refs = [...new Set(referenced)];
-	for (const name of refs) {
-		assert.ok(existsSync(join(root, name)), `P2-18: README 引用的 .\\${name} 必须真实存在（否则用户照做会报找不到文件）`);
+	// 1) README 里任何 .ps1 / .bat / .cmd 文件名，若指向包内本地文件则必须存在
+	const scriptRefs = [...readme.matchAll(/([\w\u4e00-\u9fa5.-]+\.(?:ps1|bat|cmd))/g)].map((m) => m[1]);
+	for (const name of new Set(scriptRefs)) {
+		assert.ok(
+			existsSync(join(root, name)),
+			`P2-18: README 引用的 .\\${name} 必须真实存在于仓库根目录（否则用户照做会报「找不到文件」）`
+		);
 	}
-	assert.ok(!readme.includes('install-win11.ps1'), 'P2-18: install-win11.ps1 已移除，README 不得再提及');
-	assert.ok(!readme.includes('push-to-github.ps1'), 'P2-18: push-to-github.ps1 已移除，README 不得再提及');
+	// 2) 已永久移除的脚本不得以任何形式出现在 README
+	for (const gone of ['install-win11.ps1', 'push-to-github.ps1', '一键推送到GitHub.bat']) {
+		assert.ok(!readme.includes(gone), `P2-18: ${gone} 已永久移除，README 不得再提及`);
+	}
+	// 3) 这三种已移除的脚本也不得回到 package.json 的 files 字段（否则 npm pack 会静默漏文件）
+	const filesField = Array.isArray(pkg.files) ? pkg.files : [];
+	for (const gone of ['install-win11.ps1', 'push-to-github.ps1', '一键推送到GitHub.bat']) {
+		assert.ok(!filesField.includes(gone), `P2-18: package.json files 不得再包含已移除的 ${gone}`);
+	}
+	// 4) files 字段里列出的每一项都必须真实存在
+	for (const entry of filesField) {
+		assert.ok(existsSync(join(root, entry)), `P2-18: package.json files 中的 ${entry} 必须真实存在`);
+	}
 }
+
 
 // 客户端沙箱运行时测试（含 P0-4 隐藏胶囊逻辑 + P2-14 英文全覆盖 + P0-2 等待首次用量）
 let loadedModule = null;
@@ -781,13 +801,22 @@ const mockClientCtx = {
 		register: (lang, dict) => { registeredLocales[lang] = dict; return () => {}; },
 		bind: () => (k) => k
 	},
-	slots: {
-		inject: (_name, fn) => fn(),
-		register: (meta, comp) => {
-			registeredSlots.set(meta.name, { meta, comp });
-			return () => {};
-		}
-	},
+	slots: (() => {
+		let activeInjectSlot = null;
+		return {
+			inject: (slotName, fn) => {
+				activeInjectSlot = slotName;
+				try { return fn(); } finally { activeInjectSlot = null; }
+			},
+			register: (meta, comp) => {
+				if (activeInjectSlot !== null) {
+					assert.equal(meta.name, activeInjectSlot, `slots.inject('${activeInjectSlot}') 内部注册的 slot.name 必须匹配`);
+				}
+				registeredSlots.set(meta.name, { meta, comp });
+				return () => {};
+			}
+		};
+	})(),
 	inject: (_deps, cb) => cb(mockClientCtx),
 	effect: (fn) => fn()
 };

@@ -31,9 +31,9 @@ var LOCALE_ZH = {
 	loading: '正在归因本地会话日志…',
 	error: '统计加载失败',
 	disabledMsg: 'Token 统计已暂停（网易云红主题仍正常生效）。点击右上角「启用统计」可随时恢复。',
-	mWeighted: '加权等效',
-	mTotal: '总 Tokens',
-	mNet: '净新消耗',
+	mWeighted: '加权律动',
+	mTotal: '总音符',
+	mNet: '新谱音符',
 	mCalls: '演奏次数',
 	wToday: '今日',
 	w7d: '7天',
@@ -45,15 +45,15 @@ var LOCALE_ZH = {
 	filterEmpty: '暂无筛选条件（点击下方律动日历或曲目行即可联动过滤）',
 	clearFilter: '清除筛选',
 	kpiMainWeighted: '加权等效律动（主指标）',
-	kpiMainTotal: '总消耗 Tokens',
-	kpiMainNet: '净新消耗（新入+输出）',
+	kpiMainTotal: '总音符消耗',
+	kpiMainNet: '新谱音符（新谱+输出）',
 	kpiMainCalls: '曲目演奏次数',
 	kpiHitRate: '平均旋律复用率',
 	kpiActive: '创作天数 & 单日峰值',
 	kpiScope: '专辑收录范围',
 	secDaily: '每日律动日历',
 	secDailyHint: '悬停查看单日创作记录，点击任意日期格子可联动过滤下方曲目',
-	tabGrid: '贡献网格',
+	tabGrid: '律动热力图',
 	tabTrend: '近14日音浪',
 	secModel: '按曲目统计',
 	secModelHint: '演奏次数 / 复用率 / 消耗量 / 占比 / 唱片公司（点击任意行可联动过滤）',
@@ -114,7 +114,10 @@ var LOCALE_ZH = {
 	cfgUpdLabel: '自动检测新版本提示',
 	cfgUpdDesc: '在律动统计页顶部提示 GitHub 新版本，具体更新请在下方「版本」区操作',
 	cfgDiagLabel: '导出本地诊断日志',
-	cfgDiagDesc: '仅含缓存计数与错误日志，不含任何对话内容'
+	cfgDiagDesc: '仅含缓存计数与错误日志，不含任何对话内容',
+	glossaryTitle: '云村律动术语对照',
+	glossaryBtnTitle: '悬停查看音乐名词与原始技术指标对照',
+	gearBtnTitle: '前往插件设置页（配置胶囊与版本更新）'
 };
 
 var LOCALE_EN = {
@@ -132,9 +135,9 @@ var LOCALE_EN = {
 	error: 'Failed to load',
 	disabledMsg: 'Token stats paused (NetEase Red theme remains active).',
 	mWeighted: 'Weighted',
-	mTotal: 'Total Tokens',
-	mNet: 'Net New',
-	mCalls: 'Requests',
+	mTotal: 'Total Notes',
+	mNet: 'New Notes',
+	mCalls: 'Plays',
 	wToday: 'Today',
 	w7d: '7d',
 	w30d: '30d',
@@ -153,7 +156,7 @@ var LOCALE_EN = {
 	kpiScope: 'Attribution Scope',
 	secDaily: 'Daily Usage Log',
 	secDailyHint: 'Hover for details; click any day cell to cross-filter models below',
-	tabGrid: 'Heatmap',
+	tabGrid: 'Rhythm Grid',
 	tabTrend: '14-Day Trend',
 	secModel: 'Usage by Model',
 	secModelHint: 'Calls / Cache hit / Volume / Share / Provider (click row to filter)',
@@ -213,7 +216,10 @@ var LOCALE_EN = {
 	cfgUpdLabel: 'Auto-check for Updates',
 	cfgUpdDesc: 'Show a subtle banner in Rhythm Stats when a newer release is available',
 	cfgDiagLabel: 'Export Diagnostic Log',
-	cfgDiagDesc: 'Operational counters & errors only; never includes chat content'
+	cfgDiagDesc: 'Operational counters & errors only; never includes chat content',
+	glossaryTitle: 'Rhythm Glossary',
+	glossaryBtnTitle: 'Hover to see music metaphors vs original technical terms',
+	gearBtnTitle: 'Open Plugin Settings & Updates'
 };
 
 function fmtTpl(tpl, vars) {
@@ -312,14 +318,18 @@ function mountEqDock() {
 		el.className = 'ncm-eq-dock';
 		el.setAttribute('data-plugin', PLUGIN_ID);
 		el.setAttribute('aria-hidden', 'true');
-		// 42 根错落节奏的云村红跳动频谱条（宇宙终极答案 42）
+		// 42 根居中紧凑排列、由中间向两侧对称发散的云村红跳动频谱条（宇宙终极答案 42）
 		var barCount = 42;
+		var mid = (barCount - 1) / 2;
 		for (var i = 0; i < barCount; i++) {
 			var bar = document.createElement('span');
 			bar.className = 'ncm-eq-col';
-			var dur = (0.62 + ((i * 19) % 7) * 0.09).toFixed(2) + 's';
-			var del = (((i * 13) % 11) * 0.07).toFixed(2) + 's';
+			var dist = Math.abs(i - mid) / mid; // 0(中心) -> 1(两侧边缘)
+			var peakPct = Math.round(100 - dist * 56) + '%';
+			var dur = (0.68 + dist * 0.28 + ((i * 7) % 3) * 0.06).toFixed(2) + 's';
+			var del = (dist * 0.62 + ((i * 5) % 4) * 0.04).toFixed(2) + 's';
 			if (bar.style && typeof bar.style.setProperty === 'function') {
+				bar.style.setProperty('--ncm-eq-h', peakPct);
 				bar.style.setProperty('--ncm-eq-dur', dur);
 				bar.style.setProperty('--ncm-eq-del', del);
 			}
@@ -986,8 +996,8 @@ function HeatmapGrid(props) {
 		react.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '8px', fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)' } },
 			react.createElement('span', null,
 				hovered
-					? hovered.date + ' · ' + fmtMetric(hovered.val, metric) + '（' + hovered.requests + ' 次调用）'
-					: '当前连续活跃：' + props.streakDays + ' 天   ·   窗口内活跃日均：' + fmtMetric(props.avgPerActiveDay, metric) + '/日'
+					? hovered.date + ' · ' + fmtMetric(hovered.val, metric) + '（' + hovered.requests + ' 次演奏）'
+					: '当前连续创作：' + props.streakDays + ' 天   ·   窗口内日均律动：' + fmtMetric(props.avgPerActiveDay, metric) + '/日'
 			),
 			react.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
 				'少',
@@ -1017,7 +1027,7 @@ function Trend14Chart(props) {
 
 	return react.createElement('div', null,
 		react.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginBottom: '6px' } },
-			react.createElement('span', null, '■ 未命中输入（红）  ■ 缓存命中（绿）  ■ 输出（橙）'),
+			react.createElement('span', null, '■ 新谱输入（红）  ■ 旋律复用（绿）  ■ 演奏输出（橙）'),
 			react.createElement('span', null, hoverIdx >= 0 && daily[hoverIdx] ? daily[hoverIdx].date + ' · ' + fmtTok(daily[hoverIdx].totalTokens) : 'Peak: ' + fmtTok(maxV))
 		),
 		react.createElement('svg', { viewBox: '0 0 ' + W + ' ' + H, style: { width: '100%', height: 'auto', display: 'block' } },
@@ -1051,6 +1061,61 @@ function Trend14Chart(props) {
 		)
 	);
 }
+
+function openPluginSettingsPage() {
+	try {
+		if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+		// 1) 点击左侧栏「插件」全局入口
+		var navCandidates = document.querySelectorAll('[data-row-key], nav button, aside button, [class*="_panelRow"]');
+		var clicked = false;
+		for (var i = 0; i < navCandidates.length; i++) {
+			var el = navCandidates[i];
+			if (!el || typeof el.click !== 'function') continue;
+			var rk = el.getAttribute ? String(el.getAttribute('data-row-key') || '') : '';
+			var txt = String(el.textContent || '').trim();
+			if (rk.indexOf('plugin') >= 0 || txt === '插件' || /^Plugins$/i.test(txt)) {
+				el.click();
+				clicked = true;
+				break;
+			}
+		}
+		// 2) 进入插件列表后延迟定位并打开 dsh-theme-netease-red 详情页
+		if (clicked) {
+			setTimeout(function () {
+				try {
+					var items = document.querySelectorAll('button, [role="button"], a, [class*="_card"], [class*="_row"]');
+					for (var j = 0; j < items.length; j++) {
+						var it = items[j];
+						if (!it) continue;
+						var tx = String(it.textContent || '');
+						if (tx.indexOf('dsh-theme-netease-red') >= 0 && tx.length < 260) {
+							if (typeof it.scrollIntoView === 'function') it.scrollIntoView({ behavior: 'smooth', block: 'center' });
+							if (typeof it.click === 'function') it.click();
+							break;
+						}
+					}
+				} catch (_) {}
+			}, 220);
+		}
+	} catch (_) {}
+}
+
+function GearSvg() {
+	return react.createElement('svg', { width: '14', height: '14', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: '2', strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' } },
+		react.createElement('circle', { cx: '12', cy: '12', r: '3' }),
+		react.createElement('path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' })
+	);
+}
+
+var NCM_GLOSSARY_ITEMS = [
+	['加权律动', '加权等效 Token（新入×1 + 缓读×0.1 + 缓写×1.25 + 输出×4）'],
+	['总音符 / 新谱音符', '总消耗 Tokens / 净新消耗（未缓存输入 + 输出）'],
+	['演奏次数', '模型 API 调用次数'],
+	['平均旋律复用率', '平均 Prompt 缓存命中率'],
+	['曲目 / 唱片公司', '具体模型 / 模型服务提供商'],
+	['主专辑 / 伴奏子 Agent', '主会话 / 子代理会话'],
+	['音质 / 启用乐队', '推理思考等级 / 启用智能体团队协作']
+];
 
 function NetEaseStatsSectionInner(props) {
 	var t = props.t;
@@ -1090,6 +1155,9 @@ function NetEaseStatsSectionInner(props) {
 	var updBusyState = react.useState(false);
 	var updBusy = updBusyState[0];
 	var setUpdBusy = updBusyState[1];
+	var helpState = react.useState(false);
+	var showHelp = helpState[0];
+	var setShowHelp = helpState[1];
 	var copiedState = react.useState('');
 	var copiedKey = copiedState[0];
 	var setCopiedKey = copiedState[1];
@@ -1179,14 +1247,59 @@ function NetEaseStatsSectionInner(props) {
 			else if (hsi < data.daily182.length - 1) break;
 		}
 	}
+	var iconBtnStyle = {
+		width: '28px', height: '28px', borderRadius: '999px', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+		border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-overlay, #FFFFFF)',
+		color: 'var(--dsw-alias-label-secondary)', cursor: 'pointer', fontSize: '13px', fontWeight: '700', padding: 0
+	};
 	var header = react.createElement('div', null,
-		react.createElement('div', { style: S.headRow },
-			react.createElement(VinylDiscSvg, { size: 22, spin: true }),
-			react.createElement('h2', { style: S.title }, t('title')),
-			data && data.enabled !== false
-				? react.createElement('span', { style: S.metaBadge }, meta.attributedSessions + '/' + meta.scannedSessions + ' 会话 · ' + fmtInt(meta.totalRequests) + ' 次调用 · ' + meta.elapsedMs + 'ms')
-				: null,
-			headerStreak > 0 ? react.createElement('span', { style: { fontSize: '11.5px', padding: '2px 10px', borderRadius: '999px', background: 'rgba(236,65,65,0.12)', color: '#EC4141', fontWeight: '600', fontVariantNumeric: 'tabular-nums' } }, fmtTpl(t('streakBadge'), { n: headerStreak })) : null
+		react.createElement('div', { style: Object.assign({}, S.headRow, { justifyContent: 'space-between' }) },
+			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', flexWrap: 'wrap', gap: '10px' } },
+				react.createElement(VinylDiscSvg, { size: 22, spin: true }),
+				react.createElement('h2', { style: S.title }, t('title')),
+				data && data.enabled !== false
+					? react.createElement('span', { style: S.metaBadge }, meta.attributedSessions + '/' + meta.scannedSessions + ' 专辑 · ' + fmtInt(meta.totalRequests) + ' 次演奏 · ' + meta.elapsedMs + 'ms')
+					: null,
+				headerStreak > 0 ? react.createElement('span', { style: { fontSize: '11.5px', padding: '2px 10px', borderRadius: '999px', background: 'rgba(236,65,65,0.12)', color: '#EC4141', fontWeight: '600', fontVariantNumeric: 'tabular-nums' } }, fmtTpl(t('streakBadge'), { n: headerStreak })) : null
+			),
+			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px', position: 'relative' } },
+				react.createElement('div', {
+					style: { position: 'relative', display: 'inline-flex' },
+					onMouseEnter: function () { setShowHelp(true); },
+					onMouseLeave: function () { setShowHelp(false); }
+				},
+					react.createElement('button', {
+						type: 'button',
+						'aria-label': t('glossaryBtnTitle'),
+						title: t('glossaryBtnTitle'),
+						style: Object.assign({}, iconBtnStyle, showHelp ? { borderColor: '#EC4141', color: '#EC4141', background: 'rgba(236,65,65,0.08)' } : null),
+						onClick: function () { setShowHelp(function (v) { return !v; }); }
+					}, '?'),
+					showHelp ? react.createElement('div', {
+						style: {
+							position: 'absolute', right: 0, top: 'calc(100% + 8px)', zIndex: 80, width: '340px', maxWidth: 'calc(100vw - 32px)',
+							padding: '12px 14px', borderRadius: '12px', border: '1px solid rgba(236,65,65,0.28)',
+							background: 'var(--dsw-alias-bg-overlay, #FFFFFF)', boxShadow: '0 12px 28px rgba(0,0,0,0.14)',
+							fontSize: '12px', lineHeight: '1.55', color: 'var(--dsw-alias-label-primary)'
+						}
+					},
+						react.createElement('div', { style: { fontWeight: '700', color: '#EC4141', marginBottom: '8px', fontSize: '12.5px' } }, '♪ ' + t('glossaryTitle')),
+						NCM_GLOSSARY_ITEMS.map(function (pair) {
+							return react.createElement('div', { key: pair[0], style: { display: 'flex', justifyContent: 'space-between', gap: '10px', marginBottom: '5px' } },
+								react.createElement('strong', { style: { whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, pair[0]),
+								react.createElement('span', { style: { textAlign: 'right', color: 'var(--dsw-alias-label-tertiary)' } }, pair[1])
+							);
+						})
+					) : null
+				),
+				react.createElement('button', {
+					type: 'button',
+					'aria-label': t('gearBtnTitle'),
+					title: t('gearBtnTitle'),
+					style: iconBtnStyle,
+					onClick: openPluginSettingsPage
+				}, react.createElement(GearSvg))
+			)
 		),
 		react.createElement('p', { style: S.desc }, t('desc'))
 	);
@@ -1332,15 +1445,6 @@ function NetEaseStatsSectionInner(props) {
 			})
 		),
 		react.createElement('button', { style: S.btn, onClick: function () { sharedEtag = ''; setTick(function (k) { return k + 1; }); } }, t('refresh')),
-		react.createElement('button', {
-			style: cfg.capsuleEnabled ? S.btnRed : S.btn,
-			disabled: busy,
-			onClick: function () {
-				var nextOn = !cfg.capsuleEnabled;
-				if (nextOn) saveTokenAvailable = null;
-				updateConfig({ capsuleEnabled: nextOn, mergeSaveTokenPill: nextOn });
-			}
-		}, cfg.capsuleEnabled ? t('hideCapsule') : t('showCapsule')),
 		react.createElement('button', { style: S.btn, onClick: function () { downloadCsv(activeDaily); } }, t('exportCsv'))
 	);
 
@@ -1349,7 +1453,7 @@ function NetEaseStatsSectionInner(props) {
 		react.createElement('span', null, t('filterPrefix')),
 		!hasFilter ? react.createElement('span', null, t('filterEmpty')) : null,
 		selDate ? react.createElement('button', { style: S.filterChip, onClick: function () { setSelDate(''); } }, '日期 ' + selDate + ' ×') : null,
-		selModel ? react.createElement('button', { style: S.filterChip, onClick: function () { setSelModel(''); } }, '模型 ' + selModel + ' ×') : null,
+		selModel ? react.createElement('button', { style: S.filterChip, onClick: function () { setSelModel(''); } }, '曲目 ' + selModel + ' ×') : null,
 		hasFilter ? react.createElement('button', { style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: '#EC4141', cursor: 'pointer', fontSize: '12px' }, onClick: function () { setSelDate(''); setSelModel(''); } }, t('clearFilter')) : null
 	);
 
@@ -1357,22 +1461,22 @@ function NetEaseStatsSectionInner(props) {
 		react.createElement('div', { style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t(mainLabelKey)),
 			react.createElement('div', { style: S.kpiVal }, fmtMetric(mainVal, metric)),
-			react.createElement('div', { style: S.kpiSub }, '新入 ' + fmtTok(totUnc) + ' · 缓读 ' + fmtTok(totCR) + ' · 出 ' + fmtTok(totOut))
+			react.createElement('div', { style: S.kpiSub }, '新谱 ' + fmtTok(totUnc) + ' · 复用 ' + fmtTok(totCR) + ' · 输出 ' + fmtTok(totOut))
 		),
 		react.createElement('div', { style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t('kpiHitRate')),
 			react.createElement('div', { style: Object.assign({}, S.kpiVal, { color: '#22A06B' }) }, avgHitRate.toFixed(2) + '%'),
-			react.createElement('div', { style: S.kpiSub }, '总输入 ' + fmtTok(totIn) + (totReas > 0 ? ' · 思考 ' + fmtTok(totReas) : ''))
+			react.createElement('div', { style: S.kpiSub }, '总乐谱 ' + fmtTok(totIn) + (totReas > 0 ? ' · 编曲思考 ' + fmtTok(totReas) : ''))
 		),
 		react.createElement('div', { style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t('kpiActive')),
 			react.createElement('div', { style: S.kpiVal }, activeDaysCount + ' 天'),
-			react.createElement('div', { style: S.kpiSub }, '峰值 ' + peakDay.date + ' (' + fmtMetric(peakDay.val, metric) + ')')
+			react.createElement('div', { style: S.kpiSub }, '单日高峰 ' + peakDay.date + ' (' + fmtMetric(peakDay.val, metric) + ')')
 		),
 		react.createElement('div', { style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t('kpiScope')),
 			react.createElement('div', { style: S.kpiVal }, meta.mainSessionCount + ' 主专辑'),
-			react.createElement('div', { style: S.kpiSub }, '共 ' + meta.attributedSessions + ' 会话 · 含 ' + meta.subagentSessionCount + ' 个子 Agent')
+			react.createElement('div', { style: S.kpiSub }, '共 ' + meta.attributedSessions + ' 张专辑 · 含 ' + meta.subagentSessionCount + ' 支伴奏子 Agent')
 		)
 	);
 
@@ -1416,7 +1520,7 @@ function NetEaseStatsSectionInner(props) {
 					react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '5px', fontSize: '12.5px' } },
 						react.createElement('strong', { style: { color: isPicked ? '#EC4141' : 'var(--dsw-alias-label-primary)' } }, g.key),
 						react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '10px', fontVariantNumeric: 'tabular-nums', fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } },
-							react.createElement('span', null, fmtInt(g.requests) + '次'),
+							react.createElement('span', null, fmtInt(g.requests) + '次演奏'),
 							react.createElement('span', null, g.hitRate + '%'),
 							react.createElement('strong', { style: { color: 'var(--dsw-alias-label-primary)' } }, fmtMetric(g.val, metric)),
 							react.createElement('span', null, g.share + '%'),
@@ -1453,7 +1557,7 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.12')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.13')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error

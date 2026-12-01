@@ -20,7 +20,7 @@ import { basename, dirname, join } from 'node:path';
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.12';
+const PLUGIN_VERSION = '0.1.13';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
@@ -514,68 +514,35 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 		lastContextInput = cacheMiss + cacheRead + cacheWrite;
 	}
 
-	// 融合实时流式追踪器（agent/assistant-stream + session/event）
+	// collectSessionSamples 仅计算已落盘/已结算历史基线；流式实时状态统一由 overlayLiveTelemetry() 单一路径负责
 	const live = liveStreamState || null;
-	const isStreaming = Boolean(live && live.streaming);
 	let telemetry = null;
 
-	if (samples.length > 0 || isStreaming || hasAttemptTelemetry) {
-		const nowTs = Date.now();
+	if (samples.length > 0 || hasAttemptTelemetry) {
 		let totalMs = currentTurnExplicitTotalMs;
 		let ttftMs = currentTurnExplicitTtftMs;
 		let streamMs = currentTurnExplicitStreamMs || currentTurnMeasuredDecodeMs;
-		let effectiveOutput = currentTurnOutput;
-		let decodeOutput = currentTurnMeasuredDecodeTokens > 0 ? currentTurnMeasuredDecodeTokens : currentTurnOutput;
+		const effectiveOutput = currentTurnOutput;
+		const decodeOutput = currentTurnMeasuredDecodeTokens > 0 ? currentTurnMeasuredDecodeTokens : currentTurnOutput;
 
-		if (isStreaming && live) {
-			// v0.1.9/0.1.11 严格分离 turn 级与 step 级计时：
-			// - totalMs / e2e 始终锚定整个 turn 的起点（turnStartTs），绝不被后续 step/start 覆盖
-			// - streamMs / streamTokPerSec 仅使用当前正在流式输出的 step（stepFirstTokenTs & stepDeltaChars），绝不混入已结算旧步的 token
-			const turnStartRef = live.turnStartTs || currentTurnStartTs || live.stepStartTs || nowTs;
-			const stepStartRef = live.stepStartTs || currentStepStartTs || turnStartRef;
-			const stepFirstTok = live.stepFirstTokenTs || 0;
-			const turnFirstTok = live.turnFirstTokenTs || stepFirstTok;
-			totalMs = Math.max(0, nowTs - turnStartRef);
-			if (turnFirstTok > turnStartRef) {
-				ttftMs = turnFirstTok - turnStartRef;
-			} else if (stepFirstTok > stepStartRef) {
-				ttftMs = stepFirstTok - stepStartRef;
-			} else {
-				ttftMs = 0;
+		if (totalMs === 0) {
+			if (currentTurnEndTs > currentTurnStartTs && currentTurnStartTs > 0) {
+				totalMs = currentTurnEndTs - currentTurnStartTs;
+			} else if (currentTurnMeasuredLlmMs > 0) {
+				totalMs = currentTurnMeasuredLlmMs;
 			}
-			const liveStepTokens = live.stepDeltaChars > 0 ? Math.round(live.stepDeltaChars / 2.8) : 0;
-			if (stepFirstTok > 0 && nowTs > stepFirstTok) {
-				// 若距末分片已停顿超过 1.5s（等待结算/工具调用），冻结分母至 lastChunkTs 避免速度单调衰减
-				const streamEndRef = (live.lastChunkTs > stepFirstTok && (nowTs - live.lastChunkTs) > 1500)
-					? live.lastChunkTs
-					: nowTs;
-				streamMs = Math.max(0, streamEndRef - stepFirstTok);
-			} else {
-				streamMs = 0;
-			}
-			// 200ms 最小流式窗口防首包瞬时尖峰；分子仅用本步新增输出 token
-			decodeOutput = streamMs >= 200 ? liveStepTokens : 0;
-			effectiveOutput = currentTurnOutput + liveStepTokens;
-		} else {
-			if (totalMs === 0) {
-				if (currentTurnEndTs > currentTurnStartTs && currentTurnStartTs > 0) {
-					totalMs = currentTurnEndTs - currentTurnStartTs;
-				} else if (currentTurnMeasuredLlmMs > 0) {
-					totalMs = currentTurnMeasuredLlmMs;
-				}
-			}
-			if (ttftMs === 0 && live && live.lastCompletedTtftMs > 0) {
-				ttftMs = live.lastCompletedTtftMs;
-			}
-			if (ttftMs === 0 && currentTurnFirstTokTs > currentTurnStartTs && currentTurnStartTs > 0) {
-				ttftMs = currentTurnFirstTokTs - currentTurnStartTs;
-			}
-			if (streamMs === 0 && live && live.lastCompletedStreamMs > 0) {
-				streamMs = live.lastCompletedStreamMs;
-			}
-			if (streamMs === 0 && ttftMs > 0 && totalMs > ttftMs) {
-				streamMs = totalMs - ttftMs;
-			}
+		}
+		if (ttftMs === 0 && live && live.lastCompletedTtftMs > 0) {
+			ttftMs = live.lastCompletedTtftMs;
+		}
+		if (ttftMs === 0 && currentTurnFirstTokTs > currentTurnStartTs && currentTurnStartTs > 0) {
+			ttftMs = currentTurnFirstTokTs - currentTurnStartTs;
+		}
+		if (streamMs === 0 && live && live.lastCompletedStreamMs > 0) {
+			streamMs = live.lastCompletedStreamMs;
+		}
+		if (streamMs === 0 && ttftMs > 0 && totalMs > ttftMs) {
+			streamMs = totalMs - ttftMs;
 		}
 
 		const e2eTokPerSec = totalMs >= 50 && effectiveOutput > 0
@@ -595,7 +562,7 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 		const ratio = estimateReasoningRatio(lastAssistantEv, currentTurnOutput, currentTurnReasoning, lastStreamInfo);
 
 		telemetry = {
-			streaming: isStreaming,
+			streaming: false,
 			turnIndex: Math.max(1, userTurnCount),
 			turnSteps: currentTurnSteps,
 			totalTurns: Math.max(1, userTurnCount),
