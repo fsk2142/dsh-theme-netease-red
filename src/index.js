@@ -20,7 +20,7 @@ import { basename, dirname, join } from 'node:path';
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.16';
+const PLUGIN_VERSION = '0.1.17';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;

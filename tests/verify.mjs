@@ -21,7 +21,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.16', 'package.json version 应为 0.1.14');
+assert.equal(pkg.version, '0.1.17', 'package.json version 应为 0.1.17');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
@@ -644,7 +644,7 @@ rejectReason = null;
 // 诊断日志端点校验：返回版本、缓存大小与有界日志数组，不含敏感内容
 const diagRes = await invokeReq('/netease-red/diag');
 assert.equal(diagRes.status, 200, '/netease-red/diag 应返回 200');
-assert.equal(diagRes.json.version, '0.1.16');
+assert.equal(diagRes.json.version, '0.1.17');
 assert.ok(Array.isArray(diagRes.json.logs) && diagRes.json.logs.length > 0, '/netease-red/diag 应记录启动与聚合诊断日志');
 assert.ok(diagRes.json.caches && typeof diagRes.json.caches.liveStreamMapSize === 'number');
 
@@ -1282,6 +1282,17 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 	assert.ok(clientCode.includes('ncmDomRunning') && clientCode.includes('ncmLiveStreaming'), 'v0.1.16: 必须以 DOM+Live 并集维持流式频谱与侧栏 3 柱，避免多步工具调用间隙提前消失');
 	assert.ok(clientCode.includes('"--ncm-composer-bg"') || clientCode.includes("'--ncm-composer-bg'"), 'v0.1.16: 输入框令牌必须接入 NCM_THEME_TOKENS dual() 原生深浅双色');
 	hostMod.apply(null);
+	// v0.1.17 专项断言：清理 P0（html[data-ncm-theme="dark"] 无效 composer 变量）、P1（[data-theme="dark"] 死代码）及 npm 自动更新配置
+	assert.ok(!clientCode.includes('[data-theme="dark"]'), 'v0.1.17 P1: 不得保留永不匹配的 [data-theme="dark"] 死代码');
+	const darkHtmlBlock = clientCode.match(/html\[data-ncm-theme="dark"\]\s*\{[^}]*\}/);
+	assert.ok(darkHtmlBlock && !darkHtmlBlock[0].includes('--ncm-composer-'), 'v0.1.17 P0: html[data-ncm-theme="dark"] 不得重复声明被 body inline style 覆盖的 --ncm-composer-*');
+	assert.equal(pkg.publishConfig?.access, 'public', 'v0.1.17: package.json 必须声明 publishConfig.access = public 以支持 npm 自动发布');
+	const releaseWf = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
+	assert.ok(releaseWf.includes('npm publish'), 'v0.1.17: release.yml 必须包含 npm publish 步骤以支持 DSH 原生一键更新');
+	assert.ok(releaseWf.indexOf('NODE_AUTH_TOKEN') < releaseWf.indexOf('steps:'), 'v0.1.17 P0-1: NODE_AUTH_TOKEN 必须定义在 job 级 env 中，否则 step.if 永远为 false');
+	assert.ok(readme.includes('ncm-red-fold-v2.json') && !readme.includes('ncm-red-fold-v1.json'), 'v0.1.17 P1: README 缓存文件名应与代码一致（ncm-red-fold-v2.json）');
+	assert.ok(!darkHtmlBlock[0].includes('--dsw-alias-bg-layer-1'), 'v0.1.17: html[data-ncm-theme="dark"] 不应保留被 body inline style 压制的 --dsw-alias-* 变量');
+	assert.ok(clientCode.includes('html[data-ncm-theme="dark"] [data-composer-card]') && clientCode.includes('0 0 0 5px #16161B'), 'v0.1.17 P2: 手动 dark 模式必须覆盖输入框与胶囊的深色 box-shadow 光环');
 
 }
 

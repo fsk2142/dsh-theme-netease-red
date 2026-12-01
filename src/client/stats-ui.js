@@ -1181,7 +1181,7 @@ function downloadVinylReportCard(summary) {
 		var maxH = 1;
 		for (var hi = 0; hi < 24; hi++) if (hourlyTokens[hi] > maxH) maxH = hourlyTokens[hi];
 		var dateStamp = (summary && summary.todayKey) || new Date().toISOString().slice(0, 10);
-		var versionStr = (summary && summary.version) || '0.1.16';
+		var versionStr = (summary && summary.version) || '0.1.17';
 
 		var canvas = typeof document.createElement === 'function' ? document.createElement('canvas') : null;
 		var ctx2d = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
@@ -1867,7 +1867,7 @@ function NetEaseStatsSectionInner(props) {
 			onClick: function () {
 				var hInfo = (data && data.hourly) || {};
 				downloadVinylReportCard({
-					version: (data && data.version) || '0.1.16',
+					version: (data && data.version) || '0.1.17',
 					todayKey: todayKey,
 					topModel: groupRows.length > 0 ? groupRows[0].key : '—',
 					weightedText: fmtMetric(mainVal, metric),
@@ -2024,7 +2024,7 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.16')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.17')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error

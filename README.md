@@ -18,24 +18,32 @@
 
 3. **左侧栏独立「律动统计」面板（同 `dsh-context` 入口） & 插件详情页设置**
    - **半年 / 一年统一口径归因**：四指标切换（**加权等效 | 总 Tokens | 净新消耗 | 调用次数**）× 六时间窗（**今日 | 7天 | 30天 | 90天 | 半年 | 一年**），4 张听歌报告风 KPI 卡片（加权律动 / 平均旋律复用率保留 2 位小数 / 创作天数 / 专辑收录范围）、标题旁带 `连续创作 X 天 ♪` 彩蛋徽章、右上角提供 **`?` 术语对照浮卡** 与 **`⚙` 跳转插件设置页** 快捷按钮，支持 **贡献热力网格**（半年 26 周 / 一年 53 周自动切换，可切近 14 日趋势图）与**横向三色堆叠模型条**实时联动筛选及 UTF-8 BOM CSV 导出。
-   - **方案 A 级性能优化**：`/netease-red/live` 内置按 `(sessionId, seq)` 命中的 O(1) 增量缓存（流式期间零重扫历史）；`/netease-red/stats` 采用预聚合紧凑切片与 `~/.dsh/cache/ncm-red-fold-v1.json` 持久化磁盘索引（自动跳过超 366 天旧会话并清理崩溃残留 `.tmp` 文件，重启冷启动大幅提速）；`liveStreamMap` 自动按 5 分钟过期回收防内存增长；DOM 扫描器内置纯文本变动过滤与 400ms 节流下限。
+   - **方案 A 级性能优化**：`/netease-red/live` 内置按 `(sessionId, seq)` 命中的 O(1) 增量缓存（流式期间零重扫历史）；`/netease-red/stats` 采用预聚合紧凑切片与 `~/.dsh/cache/ncm-red-fold-v2.json` 持久化磁盘索引（自动跳过超 366 天旧会话并清理崩溃残留 `.tmp` 文件，重启冷启动大幅提速）；`liveStreamMap` 自动按 5 分钟过期回收防内存增长；DOM 扫描器内置纯文本变动过滤与 400ms 节流下限。
    - **安全与自动更新检测**：全部本地 HTTP 路由接入 DSH `connection.requestRejection` 安全围栏，支持可开关的 GitHub Releases SemVer 预发布/正式版更新检测。
 
-## Windows 11 安装方法
+## Windows 11 安装与自动更新方法
 
-### 方式一：DSH Desktop 官方桌面端（推荐）
-打开 DeepSeek Harness Desktop，进入 **设置 → 插件**，粘贴 Release 直链即可一键安装：
+### 方式一：通过 npm 包名安装（推荐，支持 DSH 原生一键自动更新）
+打开 DeepSeek Harness Desktop，进入 **设置 → 插件 → 添加插件**，直接输入 npm 包名安装：
+
+```text
+dsh-theme-netease-red
+```
+
+或使用 DSH Web CLI 安装：
+
+```powershell
+dsh plugin --profile web add dsh-theme-netease-red
+dsh web
+```
+
+> **为什么推荐 npm 安装**：只有通过 npm 包名安装（插件详情页「代码来源」显示为 `dsh-theme-netease-red@x.y.z`），DSH 插件管理器才支持在「版本」区域点击 **重新检查 → 更新** 一键自动更新到最新版。之前通过 `.tgz` 直链或本地文件安装的老用户，建议先卸载旧版，再输入 `dsh-theme-netease-red` 重装一次即可切入自动更新通道。
+
+### 方式二：GitHub Release 离线包（备用，需手动更新）
+如果无法访问 npm，也可粘贴 Release `.tgz` 直链或选择本地 `dsh-theme-netease-red-0.1.17.tgz` 安装：
 
 ```text
 https://github.com/fsk2142/dsh-theme-netease-red/releases/latest/download/dsh-theme-netease-red.tgz
-```
-
-也可直接选择本地打包好的 `dsh-theme-netease-red-0.1.16.tgz` 安装，重启 DSH Desktop 生效。
-
-### 方式二：DSH Web（CLI / 浏览器模式）
-```powershell
-dsh plugin --profile web add github:fsk2142/dsh-theme-netease-red
-dsh web
 ```
 
 ## 停用与卸载
