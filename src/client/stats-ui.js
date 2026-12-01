@@ -565,10 +565,27 @@ var NCM_MENU_TEXT_MAP = {
 };
 
 function rewriteNcmTextString(v) {
-	if (typeof v !== 'string') return v;
+	if (typeof v !== 'string' || v.length < 5 || v.length > 80) return v;
 	if (v.indexOf('深度求索中') >= 0) return v.replace(/深度求索中/g, '正在演奏中 ♪');
 	if (v.indexOf('深度探索中') >= 0) return v.replace(/深度探索中/g, '正在演奏中 ♪');
 	return v;
+}
+
+var NCM_SKIP_ATTR_SET = { 'class': 1, 'style': 1, 'id': 1, 'href': 1, 'src': 1, 'd': 1, 'viewbox': 1 };
+
+function rewriteNcmElementAttrs(el) {
+	if (!el || el.nodeType !== 1 || !el.attributes || typeof el.setAttribute !== 'function') return false;
+	var changed = false;
+	for (var i = 0; i < el.attributes.length; i++) {
+		var attr = el.attributes[i];
+		if (!attr || !attr.name || typeof attr.value !== 'string') continue;
+		if (NCM_SKIP_ATTR_SET[attr.name.toLowerCase()]) continue;
+		var nextVal = rewriteNcmTextString(attr.value);
+		if (nextVal !== attr.value) {
+			try { el.setAttribute(attr.name, nextVal); changed = true; } catch (_) {}
+		}
+	}
+	return changed;
 }
 
 function rewriteNcmTextNode(node) {
@@ -611,7 +628,9 @@ function rewriteSubtreeTextNodes(root) {
 	while (stack.length > 0 && visited < 400) {
 		var cur = stack.pop();
 		visited += 1;
-		if (!cur || !cur.childNodes) continue;
+		if (!cur) continue;
+		if (cur.nodeType === 1) rewriteNcmElementAttrs(cur);
+		if (!cur.childNodes) continue;
 		for (var i = 0; i < cur.childNodes.length; i++) {
 			var ch = cur.childNodes[i];
 			if (!ch) continue;
@@ -752,26 +771,27 @@ function scanNcmDomEnhancements() {
 		}
 		syncStreamingState(anyRunning, 'dom');
 
-		// 4.5) 将「深度求索中」状态文案替换为「正在演奏中 ♪」（仅更新文本节点，保留计时后缀）
+		// 4.5) 将「深度求索中 / 深度探索中」状态文案及流光伪元素属性同步替换为「正在演奏中 ♪」
 		var deepNodes = document.querySelectorAll('[data-chat-running], [class*="_deepDiving"], [class*="_shimmer"], [class*="_thinking"], [class*="_status"]');
 		for (var di = 0; di < deepNodes.length; di++) {
 			var dn = deepNodes[di];
-			if (!dn || !dn.childNodes) continue;
-			for (var dc = 0; dc < dn.childNodes.length; dc++) {
-				var chNode = dn.childNodes[dc];
-				if (chNode && chNode.nodeType === 3 && typeof chNode.nodeValue === 'string' && chNode.nodeValue.indexOf('深度求索中') >= 0) {
-					chNode.nodeValue = chNode.nodeValue.replace('深度求索中', '正在演奏中 ♪');
+			if (!dn) continue;
+			rewriteNcmElementAttrs(dn);
+			if (dn.childNodes) {
+				for (var dc = 0; dc < dn.childNodes.length; dc++) {
+					rewriteNcmTextNode(dn.childNodes[dc]);
 				}
 			}
-			// 兜底：若文案嵌套在子 span 中，向下查一层
+			// 兜底：若文案或流光属性嵌套在子 span/div 中，一并同步替换防重影
 			if (typeof dn.querySelectorAll === 'function') {
 				var subSpans = dn.querySelectorAll('span, div');
 				for (var ds = 0; ds < subSpans.length; ds++) {
 					var sp = subSpans[ds];
-					if (sp && sp.childNodes && sp.childNodes.length === 1 && sp.childNodes[0].nodeType === 3) {
-						var v = sp.childNodes[0].nodeValue;
-						if (typeof v === 'string' && v.indexOf('深度求索中') >= 0) {
-							sp.childNodes[0].nodeValue = v.replace('深度求索中', '正在演奏中 ♪');
+					if (!sp) continue;
+					rewriteNcmElementAttrs(sp);
+					if (sp.childNodes) {
+						for (var sc = 0; sc < sp.childNodes.length; sc++) {
+							rewriteNcmTextNode(sp.childNodes[sc]);
 						}
 					}
 				}
@@ -856,6 +876,66 @@ function installNcmDomEnhancer() {
 			};
 		} catch (_) { origCreateTextNode = null; }
 	}
+	var origNodeValueDesc = (typeof Node === 'function' && Node.prototype) ? Object.getOwnPropertyDescriptor(Node.prototype, 'nodeValue') : null;
+	if (origNodeValueDesc && typeof origNodeValueDesc.set === 'function' && origNodeValueDesc.configurable !== false) {
+		try {
+			Object.defineProperty(Node.prototype, 'nodeValue', {
+				configurable: true,
+				enumerable: origNodeValueDesc.enumerable,
+				get: origNodeValueDesc.get,
+				set: function (val) {
+					var next = (this && this.nodeType === 3 && typeof val === 'string') ? rewriteNcmTextString(val) : val;
+					return origNodeValueDesc.set.call(this, next);
+				}
+			});
+		} catch (_) { origNodeValueDesc = null; }
+	}
+	var origCharDataDesc = (typeof CharacterData === 'function' && CharacterData.prototype) ? Object.getOwnPropertyDescriptor(CharacterData.prototype, 'data') : null;
+	if (origCharDataDesc && typeof origCharDataDesc.set === 'function' && origCharDataDesc.configurable !== false) {
+		try {
+			Object.defineProperty(CharacterData.prototype, 'data', {
+				configurable: true,
+				enumerable: origCharDataDesc.enumerable,
+				get: origCharDataDesc.get,
+				set: function (val) {
+					var next = (this && this.nodeType === 3 && typeof val === 'string') ? rewriteNcmTextString(val) : val;
+					return origCharDataDesc.set.call(this, next);
+				}
+			});
+		} catch (_) { origCharDataDesc = null; }
+	}
+	var origTextContentDesc = (typeof Node === 'function' && Node.prototype) ? Object.getOwnPropertyDescriptor(Node.prototype, 'textContent') : null;
+	if (origTextContentDesc && typeof origTextContentDesc.set === 'function' && origTextContentDesc.configurable !== false) {
+		try {
+			Object.defineProperty(Node.prototype, 'textContent', {
+				configurable: true,
+				enumerable: origTextContentDesc.enumerable,
+				get: origTextContentDesc.get,
+				set: function (val) {
+					var next = val;
+					if (typeof val === 'string' && this) {
+						var tag = this.tagName ? String(this.tagName).toUpperCase() : '';
+						if (tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'TEXTAREA' && tag !== 'INPUT' && tag !== 'CODE' && tag !== 'PRE') {
+							next = rewriteNcmTextString(val);
+						}
+					}
+					return origTextContentDesc.set.call(this, next);
+				}
+			});
+		} catch (_) { origTextContentDesc = null; }
+	}
+	var origSetAttribute = (typeof Element === 'function' && Element.prototype && typeof Element.prototype.setAttribute === 'function') ? Element.prototype.setAttribute : null;
+	if (origSetAttribute) {
+		try {
+			Element.prototype.setAttribute = function (name, value) {
+				var next = value;
+				if (typeof name === 'string' && typeof value === 'string' && !NCM_SKIP_ATTR_SET[name.toLowerCase()]) {
+					next = rewriteNcmTextString(value);
+				}
+				return origSetAttribute.call(this, name, next);
+			};
+		} catch (_) { origSetAttribute = null; }
+	}
 
 	scanNcmDomEnhancements();
 	if (typeof MutationObserver !== 'function' || typeof document === 'undefined' || !document.body) {
@@ -910,6 +990,18 @@ function installNcmDomEnhancer() {
 		disposed = true;
 		if (origCreateTextNode && typeof document !== 'undefined') {
 			try { document.createTextNode = origCreateTextNode; } catch (_) {}
+		}
+		if (origNodeValueDesc && typeof Node === 'function' && Node.prototype) {
+			try { Object.defineProperty(Node.prototype, 'nodeValue', origNodeValueDesc); } catch (_) {}
+		}
+		if (origCharDataDesc && typeof CharacterData === 'function' && CharacterData.prototype) {
+			try { Object.defineProperty(CharacterData.prototype, 'data', origCharDataDesc); } catch (_) {}
+		}
+		if (origTextContentDesc && typeof Node === 'function' && Node.prototype) {
+			try { Object.defineProperty(Node.prototype, 'textContent', origTextContentDesc); } catch (_) {}
+		}
+		if (origSetAttribute && typeof Element === 'function' && Element.prototype) {
+			try { Element.prototype.setAttribute = origSetAttribute; } catch (_) {}
 		}
 		if (pendingTimer !== null) {
 			clearTimeout(pendingTimer);
@@ -1181,7 +1273,7 @@ function downloadVinylReportCard(summary) {
 		var maxH = 1;
 		for (var hi = 0; hi < 24; hi++) if (hourlyTokens[hi] > maxH) maxH = hourlyTokens[hi];
 		var dateStamp = (summary && summary.todayKey) || new Date().toISOString().slice(0, 10);
-		var versionStr = (summary && summary.version) || '0.1.17';
+		var versionStr = (summary && summary.version) || '0.1.18';
 
 		var canvas = typeof document.createElement === 'function' ? document.createElement('canvas') : null;
 		var ctx2d = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
@@ -1867,7 +1959,7 @@ function NetEaseStatsSectionInner(props) {
 			onClick: function () {
 				var hInfo = (data && data.hourly) || {};
 				downloadVinylReportCard({
-					version: (data && data.version) || '0.1.17',
+					version: (data && data.version) || '0.1.18',
 					todayKey: todayKey,
 					topModel: groupRows.length > 0 ? groupRows[0].key : '—',
 					weightedText: fmtMetric(mainVal, metric),
@@ -2024,7 +2116,7 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.17')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.18')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error

@@ -21,7 +21,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.17', 'package.json version 应为 0.1.17');
+assert.equal(pkg.version, '0.1.18', 'package.json version 应为 0.1.18');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
@@ -644,7 +644,7 @@ rejectReason = null;
 // 诊断日志端点校验：返回版本、缓存大小与有界日志数组，不含敏感内容
 const diagRes = await invokeReq('/netease-red/diag');
 assert.equal(diagRes.status, 200, '/netease-red/diag 应返回 200');
-assert.equal(diagRes.json.version, '0.1.17');
+assert.equal(diagRes.json.version, '0.1.18');
 assert.ok(Array.isArray(diagRes.json.logs) && diagRes.json.logs.length > 0, '/netease-red/diag 应记录启动与聚合诊断日志');
 assert.ok(diagRes.json.caches && typeof diagRes.json.caches.liveStreamMapSize === 'number');
 
@@ -1293,6 +1293,78 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 	assert.ok(readme.includes('ncm-red-fold-v2.json') && !readme.includes('ncm-red-fold-v1.json'), 'v0.1.17 P1: README 缓存文件名应与代码一致（ncm-red-fold-v2.json）');
 	assert.ok(!darkHtmlBlock[0].includes('--dsw-alias-bg-layer-1'), 'v0.1.17: html[data-ncm-theme="dark"] 不应保留被 body inline style 压制的 --dsw-alias-* 变量');
 	assert.ok(clientCode.includes('html[data-ncm-theme="dark"] [data-composer-card]') && clientCode.includes('0 0 0 5px #16161B'), 'v0.1.17 P2: 手动 dark 模式必须覆盖输入框与胶囊的深色 box-shadow 光环');
+	// v0.1.18 零闪烁与消除双层重影专项测试：同步拦截 nodeValue / data / textContent / setAttribute，卸载后完整还原
+	{
+		class FakeNode {
+			constructor(nodeType, tagName) { this.nodeType = nodeType; this.tagName = tagName || ''; this._nv = ''; this._tc = ''; }
+			get nodeValue() { return this._nv; }
+			set nodeValue(v) { this._nv = v; }
+			get textContent() { return this._tc; }
+			set textContent(v) { this._tc = v; }
+		}
+		class FakeCharData extends FakeNode {
+			constructor() { super(3, ''); this._d = ''; }
+			get data() { return this._d; }
+			set data(v) { this._d = v; }
+		}
+		class FakeElement extends FakeNode {
+			constructor(tagName) { super(1, tagName || 'SPAN'); this._attrs = new Map(); }
+			setAttribute(k, v) { this._attrs.set(k, v); }
+			getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; }
+		}
+		const origNvSet = Object.getOwnPropertyDescriptor(FakeNode.prototype, 'nodeValue').set;
+		const origSetAttr = FakeElement.prototype.setAttribute;
+		let loaded2 = null;
+		const sb2 = {
+			Node: FakeNode,
+			CharacterData: FakeCharData,
+			Element: FakeElement,
+			window: { __ModuleLoader__: { load: (e) => { loaded2 = e; } }, addEventListener: () => {}, removeEventListener: () => {} },
+			document: {
+				visibilityState: 'visible',
+				documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+				head: { appendChild: () => {} },
+				body: { appendChild: () => {} },
+				createElement: () => ({ dataset: {}, style: {}, setAttribute: () => {}, appendChild: () => {}, remove: () => {} }),
+				createTextNode: (d) => ({ nodeType: 3, nodeValue: d }),
+				querySelectorAll: () => [],
+				addEventListener: () => {}, removeEventListener: () => {}
+			},
+			MutationObserver: class { observe() {} disconnect() {} },
+			localStorage: { getItem: () => null, setItem: () => {} },
+			fetch: async () => ({ ok: false, status: 500, headers: { get: () => '' }, json: async () => ({}) }),
+			setInterval: () => 1, clearInterval: () => {},
+			setTimeout: () => 1, clearTimeout: () => {},
+			CustomEvent: class {}
+		};
+		vm.runInNewContext(clientCode, sb2);
+		const exp2 = loaded2.factory(() => reactMock);
+		const cleanupFns = [];
+		const ctx2 = {
+			theme: { overrideTokens: () => () => {} },
+			locale: { register: () => () => {}, bind: () => (k) => k },
+			slots: { inject: (_s, fn) => fn(), register: () => () => {} },
+			inject: (_d, cb) => cb(ctx2),
+			effect: (fn) => { const r = fn(); if (typeof r === 'function') cleanupFns.push(r); }
+		};
+		exp2.apply(ctx2);
+		const tNode = new FakeCharData();
+		tNode.nodeValue = '深度探索中，用时 20 秒 …';
+		assert.equal(tNode.nodeValue, '正在演奏中 ♪，用时 20 秒 …', 'v0.1.18: nodeValue setter 必须 0ms 同步替换深度探索中');
+		tNode.data = '深度探索中，用时 21 秒 …';
+		assert.equal(tNode.data, '正在演奏中 ♪，用时 21 秒 …', 'v0.1.18: CharacterData.data setter 必须 0ms 同步替换深度探索中');
+		const spanEl = new FakeElement('SPAN');
+		spanEl.textContent = '深度探索中，用时 22 秒 …';
+		assert.equal(spanEl.textContent, '正在演奏中 ♪，用时 22 秒 …', 'v0.1.18: textContent setter 必须 0ms 同步替换深度探索中');
+		spanEl.setAttribute('data-text', '深度探索中，用时 20 秒 …');
+		assert.equal(spanEl.getAttribute('data-text'), '正在演奏中 ♪，用时 20 秒 …', 'v0.1.18: setAttribute 必须 0ms 同步替换流光伪元素属性防重影');
+		const codeEl = new FakeElement('CODE');
+		codeEl.textContent = '深度探索中';
+		assert.equal(codeEl.textContent, '深度探索中', 'v0.1.18: CODE/PRE 代码块内的 textContent 不得被误改');
+		for (const fn of cleanupFns) fn();
+		assert.equal(Object.getOwnPropertyDescriptor(FakeNode.prototype, 'nodeValue').set, origNvSet, 'v0.1.18: 卸载插件后必须完整还原 Node.prototype.nodeValue');
+		assert.equal(FakeElement.prototype.setAttribute, origSetAttr, 'v0.1.18: 卸载插件后必须完整还原 Element.prototype.setAttribute');
+	}
 
 }
 
