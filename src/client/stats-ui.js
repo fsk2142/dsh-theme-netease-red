@@ -318,28 +318,31 @@ function syncOfficialContextPill(hide) {
 }
 
 var ncmEqDockEl = null;
+var ncmEqLastGeom = '';
 
-function positionEqDock() {
+function positionEqDock(force) {
 	try {
 		if (!ncmEqDockEl || typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+		if (!force && !ncmWasStreaming) return;
 		var card = document.querySelector('[data-composer-card]');
 		if (!card || typeof card.getBoundingClientRect !== 'function') {
-			ncmEqDockEl.style.display = 'none';
+			ncmEqLastGeom = '';
 			return;
 		}
 		var rect = card.getBoundingClientRect();
 		if (rect.width < 120 || rect.height < 20) {
-			ncmEqDockEl.style.display = 'none';
+			ncmEqLastGeom = '';
 			return;
 		}
-		ncmEqDockEl.style.display = 'flex';
-		ncmEqDockEl.style.left = Math.round(rect.left) + 'px';
-		var wPx = Math.round(rect.width) + 'px';
-		ncmEqDockEl.style.width = wPx;
-		if (document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === 'function') {
-			document.documentElement.style.setProperty('--ncm-composer-w', wPx);
-		}
-		ncmEqDockEl.style.top = Math.max(4, Math.round(rect.top - 31)) + 'px';
+		var l = Math.round(rect.left);
+		var w = Math.round(rect.width);
+		var top = Math.max(4, Math.round(rect.top - 31));
+		var geom = l + ',' + w + ',' + top;
+		if (geom === ncmEqLastGeom) return;
+		ncmEqLastGeom = geom;
+		ncmEqDockEl.style.left = l + 'px';
+		ncmEqDockEl.style.width = w + 'px';
+		ncmEqDockEl.style.top = top + 'px';
 	} catch (_) {}
 }
 
@@ -369,17 +372,30 @@ function mountEqDock() {
 		}
 		document.body.appendChild(el);
 		ncmEqDockEl = el;
-		positionEqDock();
-		var onResize = function () { positionEqDock(); };
+		ncmEqLastGeom = '';
+		positionEqDock(true);
+		var resizeRaf = 0;
+		var onResize = function () {
+			if (!ncmWasStreaming) return;
+			if (resizeRaf) return;
+			var sched = (typeof requestAnimationFrame === 'function') ? requestAnimationFrame : function (fn) { return setTimeout(fn, 16); };
+			resizeRaf = sched(function () {
+				resizeRaf = 0;
+				positionEqDock(true);
+			});
+		};
 		if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-			window.addEventListener('resize', onResize);
+			window.addEventListener('resize', onResize, { passive: true });
 		}
 		return function () {
+			if (resizeRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeRaf);
+			resizeRaf = 0;
 			if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
 				window.removeEventListener('resize', onResize);
 			}
 			try { el.remove(); } catch (_) {}
 			if (ncmEqDockEl === el) ncmEqDockEl = null;
+			ncmEqLastGeom = '';
 		};
 	} catch (_) {
 		return function () {};
@@ -387,26 +403,29 @@ function mountEqDock() {
 }
 
 var ncmWasStreaming = false;
+var ncmDomRunning = false;
+var ncmLiveStreaming = false;
+var ncmCurrentSessionId = '';
 var ncmSoundEnabled = false;
 var ncmActiveSessionIds = [];
-var ncmCurrentAppearance = 'light';
+var ncmCurrentAppearance = 'auto';
 var ncmMediaQueryCleanup = null;
 
 function applyResolvedAppearance(mode) {
 	try {
 		if (typeof document === 'undefined' || !document.documentElement) return;
-		var dark = mode === 'dark';
-		if (mode === 'auto' && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-			dark = Boolean(window.matchMedia('(prefers-color-scheme: dark)').matches);
+		if (mode === 'dark') {
+			document.documentElement.setAttribute('data-ncm-theme', 'dark');
+		} else {
+			// auto 模式交由宿主主题引擎 dual 令牌原生控制浅/暗色，不与宿主暗色模式打架
+			document.documentElement.removeAttribute('data-ncm-theme');
 		}
-		if (dark) document.documentElement.setAttribute('data-ncm-theme', 'dark');
-		else document.documentElement.removeAttribute('data-ncm-theme');
 	} catch (_) {}
 }
 
 function syncThemeAppearance(appearance) {
 	try {
-		var mode = (appearance === 'dark' || appearance === 'auto') ? appearance : 'light';
+		var mode = (appearance === 'light' || appearance === 'dark') ? appearance : 'auto';
 		ncmCurrentAppearance = mode;
 		if (ncmMediaQueryCleanup) {
 			try { ncmMediaQueryCleanup(); } catch (_) {}
@@ -511,10 +530,18 @@ function cleanupAllMiniEq() {
 	} catch (_) {}
 }
 
-function syncStreamingState(isStreaming) {
+function syncStreamingState(isStreaming, source) {
 	try {
 		if (typeof document === 'undefined' || !document.documentElement) return;
-		var next = Boolean(isStreaming);
+		if (source === 'dom') {
+			ncmDomRunning = Boolean(isStreaming);
+		} else if (source === 'live') {
+			ncmLiveStreaming = Boolean(isStreaming);
+		} else {
+			ncmDomRunning = Boolean(isStreaming);
+			ncmLiveStreaming = Boolean(isStreaming);
+		}
+		var next = Boolean(ncmDomRunning || ncmLiveStreaming);
 		if (ncmWasStreaming && !next) {
 			triggerSettlePulse();
 			if (ncmSoundEnabled) playNcmCompletionChime();
@@ -522,7 +549,7 @@ function syncStreamingState(isStreaming) {
 		ncmWasStreaming = next;
 		if (next) {
 			document.documentElement.setAttribute('data-ncm-streaming', '1');
-			positionEqDock();
+			positionEqDock(true);
 		} else {
 			document.documentElement.removeAttribute('data-ncm-streaming');
 		}
@@ -537,11 +564,19 @@ var NCM_MENU_TEXT_MAP = {
 	'启用团队': '启用乐队'
 };
 
+function rewriteNcmTextString(v) {
+	if (typeof v !== 'string') return v;
+	if (v.indexOf('深度求索中') >= 0) return v.replace(/深度求索中/g, '正在演奏中 ♪');
+	if (v.indexOf('深度探索中') >= 0) return v.replace(/深度探索中/g, '正在演奏中 ♪');
+	return v;
+}
+
 function rewriteNcmTextNode(node) {
 	if (!node || node.nodeType !== 3 || typeof node.nodeValue !== 'string') return false;
 	var v = node.nodeValue;
-	if (v.indexOf('深度求索中') >= 0) {
-		node.nodeValue = v.replace('深度求索中', '正在演奏中 ♪');
+	var nextV = rewriteNcmTextString(v);
+	if (nextV !== v) {
+		node.nodeValue = nextV;
 		return true;
 	}
 	var trimmed = v.trim();
@@ -562,6 +597,7 @@ function rewriteSubtreeTextNodes(root) {
 	var txt = String(root.textContent || '');
 	if (
 		txt.indexOf('深度求索中') < 0 &&
+		txt.indexOf('深度探索中') < 0 &&
 		txt.indexOf('模型') < 0 &&
 		txt.indexOf('推理等级') < 0 &&
 		txt.indexOf('思考等级') < 0 &&
@@ -572,7 +608,7 @@ function rewriteSubtreeTextNodes(root) {
 	}
 	var stack = [root];
 	var visited = 0;
-	while (stack.length > 0 && visited < 80) {
+	while (stack.length > 0 && visited < 400) {
 		var cur = stack.pop();
 		visited += 1;
 		if (!cur || !cur.childNodes) continue;
@@ -693,24 +729,28 @@ function scanNcmDomEnhancements() {
 			}
 		}
 
-		// 4) 标记运行中会话行「正在播放」呼吸红条 + 3 根跳动迷你音轨柱（支持后台多会话同时显示）
+		// 4) 标记运行中会话行「正在播放」呼吸红条 + 3 根跳动迷你音轨柱（DOM 运行态与后台活跃会话取并集，多步工具调用不闪烁）
 		var runningRows = document.querySelectorAll('[data-row-key^="session:"]');
 		var activeSet = {};
 		for (var ai = 0; ai < ncmActiveSessionIds.length; ai++) activeSet[ncmActiveSessionIds[ai]] = true;
-		var anyRunning = typeof document.querySelector === 'function' && Boolean(document.querySelector('[data-chat-running], [data-ncm-play-btn="stop"]'));
+		var domActiveNow = typeof document.querySelector === 'function' && Boolean(document.querySelector('[data-chat-running], [data-ncm-play-btn="stop"]'));
+		if ((domActiveNow || ncmLiveStreaming) && ncmCurrentSessionId) activeSet[ncmCurrentSessionId] = true;
+		var anyRunning = domActiveNow;
 		for (var ri = 0; ri < runningRows.length; ri++) {
 			var sRow = runningRows[ri];
 			if (!sRow || typeof sRow.getAttribute !== 'function') continue;
 			var rowKey = String(sRow.getAttribute('data-row-key') || '');
 			var rowSid = rowKey.indexOf('session:') === 0 ? rowKey.slice(8) : '';
+			var isSelected = sRow.getAttribute('aria-selected') === 'true' || sRow.getAttribute('data-active') === 'true';
 			var isRun = Boolean(rowSid && activeSet[rowSid]) ||
+				(domActiveNow && isSelected) ||
 				sRow.getAttribute('data-chat-running') !== null ||
 				String(sRow.className || '').indexOf('_running') >= 0 ||
 				(typeof sRow.querySelector === 'function' && Boolean(sRow.querySelector('[data-chat-running], [class*="_running"]')));
 			if (isRun) anyRunning = true;
 			syncMiniEqOnRow(sRow, isRun);
 		}
-		syncStreamingState(anyRunning);
+		syncStreamingState(anyRunning, 'dom');
 
 		// 4.5) 将「深度求索中」状态文案替换为「正在演奏中 ♪」（仅更新文本节点，保留计时后缀）
 		var deepNodes = document.querySelectorAll('[data-chat-running], [class*="_deepDiving"], [class*="_shimmer"], [class*="_thinking"], [class*="_status"]');
@@ -749,9 +789,9 @@ function scanNcmDomEnhancements() {
 			}
 		}
 
-		// 6) 刷新输入框上方条形律动光条坐标，并替换模型菜单文案（曲目 / 音质 / 启用乐队）
-		positionEqDock();
-		var menuNodes = document.querySelectorAll('[role="menu"] *, [role="dialog"] *, [data-radix-popper-content-wrapper] *, [class*="_panel"] *, [class*="_menu"] *');
+		// 6) 仅流式时刷新频谱坐标，并轻量扫描已打开的模型菜单文案
+		if (ncmWasStreaming) positionEqDock(false);
+		var menuNodes = document.querySelectorAll('[role="menu"] *, [data-radix-popper-content-wrapper] *, [class*="_menu"] *');
 		for (var mi = 0; mi < menuNodes.length; mi++) {
 			var mn = menuNodes[mi];
 			if (mn && mn.childNodes && mn.childNodes.length === 1 && mn.childNodes[0].nodeType === 3) {
@@ -807,6 +847,15 @@ function installNcmDomEnhancer() {
 	var pendingTimer = null;
 	var pendingFrame = false;
 	var disposed = false;
+	var origCreateTextNode = (typeof document !== 'undefined' && typeof document.createTextNode === 'function') ? document.createTextNode : null;
+	if (origCreateTextNode) {
+		try {
+			document.createTextNode = function (data) {
+				var next = typeof data === 'string' ? rewriteNcmTextString(data) : data;
+				return origCreateTextNode.call(document, next);
+			};
+		} catch (_) { origCreateTextNode = null; }
+	}
 
 	scanNcmDomEnhancements();
 	if (typeof MutationObserver !== 'function' || typeof document === 'undefined' || !document.body) {
@@ -859,6 +908,9 @@ function installNcmDomEnhancer() {
 	});
 	return function () {
 		disposed = true;
+		if (origCreateTextNode && typeof document !== 'undefined') {
+			try { document.createTextNode = origCreateTextNode; } catch (_) {}
+		}
 		if (pendingTimer !== null) {
 			clearTimeout(pendingTimer);
 			pendingTimer = null;
@@ -1129,7 +1181,7 @@ function downloadVinylReportCard(summary) {
 		var maxH = 1;
 		for (var hi = 0; hi < 24; hi++) if (hourlyTokens[hi] > maxH) maxH = hourlyTokens[hi];
 		var dateStamp = (summary && summary.todayKey) || new Date().toISOString().slice(0, 10);
-		var versionStr = (summary && summary.version) || '0.1.15';
+		var versionStr = (summary && summary.version) || '0.1.16';
 
 		var canvas = typeof document.createElement === 'function' ? document.createElement('canvas') : null;
 		var ctx2d = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
@@ -1815,7 +1867,7 @@ function NetEaseStatsSectionInner(props) {
 			onClick: function () {
 				var hInfo = (data && data.hourly) || {};
 				downloadVinylReportCard({
-					version: (data && data.version) || '0.1.15',
+					version: (data && data.version) || '0.1.16',
 					todayKey: todayKey,
 					topModel: groupRows.length > 0 ? groupRows[0].key : '—',
 					weightedText: fmtMetric(mainVal, metric),
@@ -1972,7 +2024,7 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.15')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.16')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error
@@ -2107,7 +2159,7 @@ function PluginBundleConfigCardInner(props) {
 			),
 			react.createElement('div', { style: S.segBox },
 				[['light', t('themeLight')], ['dark', t('themeDark')], ['auto', t('themeAuto')]].map(function (opt) {
-					var activeMode = (cfg.appearance === 'dark' || cfg.appearance === 'auto') ? cfg.appearance : 'light';
+					var activeMode = (cfg.appearance === 'light' || cfg.appearance === 'dark') ? cfg.appearance : 'auto';
 					return react.createElement('button', {
 						key: opt[0], type: 'button', disabled: busy,
 						style: S.segItem(activeMode === opt[0]),
@@ -2222,6 +2274,7 @@ function ComposerTelemetryPillInner(props) {
 		var currentMs = 6000;
 		var timer = null;
 		// 仅在 sessionId 变化时清空旧会话显示，绝不因流式状态变化反复清空或重跑 effect
+		ncmCurrentSessionId = sessionId;
 		setLiveResp(null);
 		var pull = function () {
 			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -2232,12 +2285,16 @@ function ComposerTelemetryPillInner(props) {
 					ncmSoundEnabled = Boolean(json.config.soundEnabled);
 					syncThemeAppearance(json.config.appearance);
 				}
-				if (Array.isArray(json.activeSessionIds)) {
-					ncmActiveSessionIds = json.activeSessionIds;
-					scanNcmDomEnhancements();
-				}
 				var streaming = Boolean(json.session && json.session.telemetry && json.session.telemetry.streaming);
-				syncStreamingState(streaming);
+				syncStreamingState(streaming, 'live');
+				if (Array.isArray(json.activeSessionIds)) {
+					var prevKey = ncmActiveSessionIds.join(',');
+					var nextKey = json.activeSessionIds.join(',');
+					if (nextKey !== prevKey) {
+						ncmActiveSessionIds = json.activeSessionIds;
+						scanNcmDomEnhancements();
+					}
+				}
 				var nextMs = streaming ? 1500 : 6000;
 				if (nextMs !== currentMs) {
 					if (timer !== null) clearInterval(timer);
@@ -2421,7 +2478,7 @@ function ComposerTelemetryPillInner(props) {
 				fetchLiveSession(sessionId).then(function (j) { if (j) setLiveResp(j); });
 			}
 		},
-			react.createElement(VinylDiscSvg, { size: 14, spin: true, progress: hasUsage ? ctxPct : 0 }),
+			react.createElement(VinylDiscSvg, { size: 14, spin: Boolean(tel && tel.streaming), progress: hasUsage ? ctxPct : 0 }),
 			hasUsage
 				? react.createElement('span', { style: { fontWeight: '600', color: '#EC4141' } }, ctxPct + '%')
 				: react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('pillWaiting')),

@@ -20,7 +20,7 @@ import { basename, dirname, join } from 'node:path';
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.15';
+const PLUGIN_VERSION = '0.1.16';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
@@ -703,9 +703,9 @@ function overlayLiveTelemetry(baseRes, live) {
 function resolveFoldCachePath() {
 	if (process.env.NCM_FOLD_CACHE_PATH) return process.env.NCM_FOLD_CACHE_PATH;
 	try {
-		return join(homedir(), '.dsh', 'cache', 'ncm-red-fold-v1.json');
+		return join(homedir(), '.dsh', 'cache', 'ncm-red-fold-v2.json');
 	} catch {
-		return join(tmpdir(), 'dsh-theme-netease-red-fold-v1.json');
+		return join(tmpdir(), 'dsh-theme-netease-red-fold-v2.json');
 	}
 }
 
@@ -726,6 +726,13 @@ function cleanupOrphanTmpFiles(filePath) {
 
 function loadDiskFoldCache(filePath) {
 	cleanupOrphanTmpFiles(filePath);
+	// 顺手清理旧版 v1 缓存文件，避免目录残留
+	try {
+		if (filePath && filePath.endsWith('ncm-red-fold-v2.json')) {
+			const legacy = filePath.slice(0, -7) + 'v1.json';
+			if (existsSync(legacy)) unlinkSync(legacy);
+		}
+	} catch {}
 	try {
 		if (!filePath || !existsSync(filePath)) return new Map();
 		const raw = JSON.parse(readFileSync(filePath, 'utf8'));
@@ -953,13 +960,13 @@ function makeSettingsSchema() {
 			autoUpdateCheck: { type: 'boolean', default: true },
 			mergeSaveTokenPill: { type: 'boolean', default: true },
 			soundEnabled: { type: 'boolean', default: false },
-			appearance: { type: 'string', default: 'light' }
+			appearance: { type: 'string', default: 'auto' }
 		},
 		meta: {}
 	};
 	const schema = (value) => {
 		const s = value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {};
-		const ap = s.appearance === 'dark' || s.appearance === 'auto' ? s.appearance : 'light';
+		const ap = s.appearance === 'light' || s.appearance === 'dark' ? s.appearance : 'auto';
 		return {
 			statsEnabled: s.statsEnabled === void 0 ? true : Boolean(s.statsEnabled),
 			capsuleEnabled: s.capsuleEnabled === void 0 ? true : Boolean(s.capsuleEnabled),
@@ -1090,7 +1097,7 @@ function mountWebStats(webCtx, getConnection) {
 		autoUpdateCheck: true,
 		mergeSaveTokenPill: true,
 		soundEnabled: false,
-		appearance: 'light'
+		appearance: 'auto'
 	};
 	let scope = null;
 
@@ -1145,7 +1152,7 @@ function mountWebStats(webCtx, getConnection) {
 				autoUpdateCheck: cfg.autoUpdateCheck !== false,
 				mergeSaveTokenPill: cfg.mergeSaveTokenPill !== false,
 				soundEnabled: Boolean(cfg.soundEnabled),
-				appearance: cfg.appearance === 'dark' || cfg.appearance === 'auto' ? cfg.appearance : 'light'
+				appearance: cfg.appearance === 'light' || cfg.appearance === 'dark' ? cfg.appearance : 'auto'
 			};
 		} catch {
 			return { ...fallbackConfig };
@@ -1386,14 +1393,25 @@ function mountWebStats(webCtx, getConnection) {
 	/** 轻量单会话实时遥测端点（只读目标 sessionId，响应体 < 500B，流式期间毫秒级刷新） */
 	const getActiveStreamingIds = () => {
 		const now = Date.now();
-		const ids = [];
+		const set = new Set();
 		for (const [sid, st] of liveStreamMap.entries()) {
 			if (pruneStaleStream(st, now) && st.streaming) {
-				ids.push(sid);
-				if (ids.length >= 32) break;
+				set.add(sid);
+				if (set.size >= 32) break;
 			}
 		}
-		return ids;
+		// 兼容多步工具调用间隙：若宿主会话状态仍为 running/streaming，同样计入活跃播放列表
+		try {
+			const liveList = webCtx.sessions && typeof webCtx.sessions.list === 'function' ? webCtx.sessions.list() : [];
+			for (const s of liveList) {
+				if (!s || !s.id) continue;
+				if (s.running === true || s.isRunning === true || s.status === 'running' || s.status === 'streaming') {
+					set.add(String(s.id));
+					if (set.size >= 32) break;
+				}
+			}
+		} catch {}
+		return [...set];
 	};
 
 	const buildLiveSessionPayload = async (sessionId) => {
@@ -1931,6 +1949,7 @@ function mountWebStats(webCtx, getConnection) {
 }
 
 export function apply(ctx) {
+	if (!ctx) return;
 	let connectionRef = null;
 	if (typeof ctx.inject === 'function') {
 		ctx.inject(['connection'], (connCtx) => {

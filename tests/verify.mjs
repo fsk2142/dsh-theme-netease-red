@@ -21,7 +21,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.15', 'package.json version 应为 0.1.14');
+assert.equal(pkg.version, '0.1.16', 'package.json version 应为 0.1.14');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
@@ -644,7 +644,7 @@ rejectReason = null;
 // 诊断日志端点校验：返回版本、缓存大小与有界日志数组，不含敏感内容
 const diagRes = await invokeReq('/netease-red/diag');
 assert.equal(diagRes.status, 200, '/netease-red/diag 应返回 200');
-assert.equal(diagRes.json.version, '0.1.15');
+assert.equal(diagRes.json.version, '0.1.16');
 assert.ok(Array.isArray(diagRes.json.logs) && diagRes.json.logs.length > 0, '/netease-red/diag 应记录启动与聚合诊断日志');
 assert.ok(diagRes.json.caches && typeof diagRes.json.caches.liveStreamMapSize === 'number');
 
@@ -694,7 +694,7 @@ assert.equal(hugeCfg.status, 413, 'P2-17: /netease-red/config 超过 64KB 应返
 
 	// 2) /netease-red/config 支持 appearance (light/dark/auto) 与 soundEnabled (默认 false)
 	assert.equal(v15Stats.config.soundEnabled, false, 'v0.1.15: 完成提示音默认必须关闭');
-	assert.equal(v15Stats.config.appearance, 'light', 'v0.1.15: 外观主题默认必须为经典红白 light');
+	assert.equal(v15Stats.config.appearance, 'auto', 'v0.1.16: 外观主题默认必须为跟随宿主 auto');
 	const cfgSetRes = await invokeReq('/netease-red/config', {
 		method: 'POST',
 		bodyStr: JSON.stringify({ appearance: 'dark', soundEnabled: true })
@@ -711,7 +711,7 @@ assert.equal(hugeCfg.status, 413, 'P2-17: /netease-red/config 超过 64KB 应返
 	// 恢复默认配置
 	await invokeReq('/netease-red/config', {
 		method: 'POST',
-		bodyStr: JSON.stringify({ appearance: 'light', soundEnabled: false })
+		bodyStr: JSON.stringify({ appearance: 'auto', soundEnabled: false })
 	});
 
 	// 3) /netease-red/live 返回 activeSessionIds 数组
@@ -764,8 +764,9 @@ assert.ok(readme.includes('半年 | 一年') && !readme.includes('90天 | 全部
 assert.ok(!clientCode.includes('9999'), '客户端时间窗上限应与 182 天口径一致，不再使用 9999');
 
 // =========================================================================
-// P2-18: README 中出现的本地脚本引用必须真实存在，且已废弃脚本不得再被提及
-// （历史上已四次出现「删了脚本但 README 仍教用户执行」的断链，本断言用于永久防回归）
+// P2-18: README 中出现的本地脚本引用必须真实存在，已废弃脚本不得再被提及
+// 历史：已 5 次出现「删了脚本但 README 仍教用户执行」的断链，本条用于永久防回归。
+// 若此处被删除或跳过，断链会再次静默上线，请勿移除。
 // =========================================================================
 {
 	// 1) README 里任何 .ps1 / .bat / .cmd 文件名，若指向包内本地文件则必须存在
@@ -1274,6 +1275,14 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 	assert.ok(clientCode.includes('24 小时昼夜律动'), 'v0.1.15: 必须包含 24 小时昼夜律动分布卡片');
 	assert.ok(clientCode.includes('黑胶暗夜'), 'v0.1.15: 插件设置必须包含黑胶暗夜选项');
 	assert.ok(clientCode.includes('完成提示音'), 'v0.1.15: 插件设置必须包含完成提示音开关');
+	// v0.1.16 专项断言：深色 dual 令牌、移除 body:has、createTextNode 0ms 拦截、双源并集流式防提前消失、null apply 防御
+	assert.ok(!clientCode.includes('body:has([data-composer-card]:focus-within)'), 'v0.1.16: 不得包含全文档 body:has() 以免缩放窗口卡顿');
+	assert.ok(clientCode.includes('createTextNode'), 'v0.1.16: 必须通过 createTextNode 0ms 源头拦截彻底消除深度求索中/探索中闪现');
+	assert.ok(clientCode.includes('深度探索中'), 'v0.1.16: 同时覆盖深度探索中与深度求索中');
+	assert.ok(clientCode.includes('ncmDomRunning') && clientCode.includes('ncmLiveStreaming'), 'v0.1.16: 必须以 DOM+Live 并集维持流式频谱与侧栏 3 柱，避免多步工具调用间隙提前消失');
+	assert.ok(clientCode.includes('"--ncm-composer-bg"') || clientCode.includes("'--ncm-composer-bg'"), 'v0.1.16: 输入框令牌必须接入 NCM_THEME_TOKENS dual() 原生深浅双色');
+	hostMod.apply(null);
+
 }
 
 // 自动在子进程中以 TZ=America/New_York 复测 DST，确保 UTC 环境下 npm test 同样覆盖夏令时
