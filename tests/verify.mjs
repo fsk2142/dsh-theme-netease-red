@@ -21,7 +21,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.11', 'package.json version 应为 0.1.11');
+assert.equal(pkg.version, '0.1.12', 'package.json version 应为 0.1.12');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
@@ -644,7 +644,7 @@ rejectReason = null;
 // 诊断日志端点校验：返回版本、缓存大小与有界日志数组，不含敏感内容
 const diagRes = await invokeReq('/netease-red/diag');
 assert.equal(diagRes.status, 200, '/netease-red/diag 应返回 200');
-assert.equal(diagRes.json.version, '0.1.11');
+assert.equal(diagRes.json.version, '0.1.12');
 assert.ok(Array.isArray(diagRes.json.logs) && diagRes.json.logs.length > 0, '/netease-red/diag 应记录启动与聚合诊断日志');
 assert.ok(diagRes.json.caches && typeof diagRes.json.caches.liveStreamMapSize === 'number');
 
@@ -702,12 +702,12 @@ assert.ok(clientCode.includes('--ncm-composer-bezel') && clientCode.includes('#F
 assert.ok(clientCode.includes('data-ncm-play-btn="play"') && clientCode.includes('data-ncm-play-btn="stop"'), '应包含播放/暂停发送键样式');
 assert.ok(clientCode.includes('ncm-bar-wave') && clientCode.includes('data-ncm-streaming="1"'), '应包含流式音浪流光与黑胶加速规则');
 assert.ok(clientCode.includes('width: 448px'), '弹卡宽度应加大至 448px 防止底行折行');
-assert.ok(clientCode.includes('border-radius: 0 0 11px 11px'), '底栏胶囊应采用嵌入输入框下沿的底座圆角风格');
+assert.ok(clientCode.includes('border-radius: 0 0 14px 14px') && clientCode.includes('--ncm-composer-w') && clientCode.includes(':focus-within) .ncm-capsule-pill'), '底栏胶囊应与输入框等宽并在聚焦输入时同步变红');
 assert.ok(clientCode.includes('%23D4A673'), '折叠态工作区图标应采用与 icon.svg 同款的竖向牛皮纸袋黑胶样式');
 assert.ok(clientCode.includes('ncm-tool-pulse') && clientCode.includes('ncm-heart-pop') && clientCode.includes('blockquote'), '应包含工具音轨脉动、乐评引用块与红心点赞动效');
-assert.ok(clientCode.includes('正在编曲中 ♪'), '应包含「深度求索中 -> 正在编曲中 ♪」文案替换逻辑');
+assert.ok(clientCode.includes('正在编曲中 ♪') && clientCode.includes('启用乐队') && clientCode.includes('每日律动日历') && clientCode.includes('按曲目统计'), '应包含正在编曲中、曲目/音质/启用乐队与听歌风律动统计文案');
 assert.ok(clientCode.includes('/netease-red/diag') && clientCode.includes('导出日志'), '客户端应包含一键导出诊断日志按钮');
-assert.ok(clientCode.includes('data-ncm-hero-vinyl="1"') && clientCode.includes('data-ncm-now-playing="1"') && clientCode.includes('data-ncm-track-hdr="1"'), '应包含空会话黑胶、正在播放呼吸条与代码块音轨栏样式');
+assert.ok(clientCode.includes('ncm-eq-dock') && clientCode.includes('ncm-spectrum-bar') && clientCode.includes('barCount = 42') && clientCode.includes('data-ncm-now-playing="1"') && clientCode.includes('data-ncm-track-hdr="1"'), '应包含跳动条形频谱光条、正在播放呼吸条与代码块音轨栏样式');
 assert.ok(!clientCode.includes('contextWindowLimit'), '已移除手动上下文基准设置');
 
 // P2-13: README 同步检查
@@ -716,6 +716,18 @@ assert.ok(!readme.includes('调整上下文基准'), 'P2-13: README 不应再写
 assert.ok(readme.includes('TTFT') && readme.includes('Token Saver') && readme.includes('黑胶') && readme.includes('音浪律动') && readme.includes('律动统计') && readme.includes('正在编曲中'), 'README 应完整同步 v0.1.11 新增音乐视觉与律动统计功能');
 assert.ok(readme.includes('半年 | 一年') && !readme.includes('90天 | 全部'), 'README 时间窗文案应为「半年 | 一年」');
 assert.ok(!clientCode.includes('9999'), '客户端时间窗上限应与 182 天口径一致，不再使用 9999');
+
+// P2-18: README 引用的本地脚本必须真实存在（防止删脚本后留下断链）
+{
+	// 抓取 README 中所有 ```powershell 代码块里以 .\ 开头的本地脚本引用
+	const referenced = [...readme.matchAll(/\\\\?\.?(\/)?([\w.-]+\.(?:ps1|bat|cmd))/g)].map((m) => m[2]);
+	const refs = [...new Set(referenced)];
+	for (const name of refs) {
+		assert.ok(existsSync(join(root, name)), `P2-18: README 引用的 .\\${name} 必须真实存在（否则用户照做会报找不到文件）`);
+	}
+	assert.ok(!readme.includes('install-win11.ps1'), 'P2-18: install-win11.ps1 已移除，README 不得再提及');
+	assert.ok(!readme.includes('push-to-github.ps1'), 'P2-18: push-to-github.ps1 已移除，README 不得再提及');
+}
 
 // 客户端沙箱运行时测试（含 P0-4 隐藏胶囊逻辑 + P2-14 英文全覆盖 + P0-2 等待首次用量）
 let loadedModule = null;
@@ -800,7 +812,18 @@ for (const key of ['popCurrentTurn', 'popSpeed', 'popStreamSpeed', 'popE2eSpeed'
 }
 
 // 看板渲染
-const settingsTree = JSON.stringify(registeredSlots.get('settings.section').comp({ t: (k) => zhDict[k] || k }));
+assert.equal(registeredSlots.has('settings.section'), false, '不再占用设置页侧栏，应迁移至左侧全局面板列表');
+assert.ok(registeredSlots.has('sidebar.panellist'), '应注册到 sidebar.panellist（新会话下方插件栏）');
+assert.equal(registeredSlots.get('sidebar.panellist').meta.id, 'netease-red-rhythm');
+assert.ok(registeredSlots.has('main'), '应注册到 main 面板槽位');
+assert.equal(registeredSlots.get('main').meta.key, 'netease-red-rhythm');
+assert.ok(registeredSlots.has('plugins.bundle.config'), '应注册插件详情页配置卡 plugins.bundle.config');
+assert.equal(registeredSlots.get('plugins.bundle.config').meta.key, 'dsh-theme-netease-red');
+const iconTree = JSON.stringify(registeredSlots.get('sidebar.panellist').comp({ size: 16, active: true }));
+assert.ok(iconTree.includes('"type":"svg"'), '侧栏律动统计图标应渲染黑胶 SVG');
+const bundleCfgTree = JSON.stringify(registeredSlots.get('plugins.bundle.config').comp({ t: (k) => zhDict[k] || k }));
+assert.ok(bundleCfgTree.includes('启用律动统计') && bundleCfgTree.includes('导出日志'), '插件详情页配置卡应包含开关与导出日志按钮');
+const settingsTree = JSON.stringify(registeredSlots.get('main').comp({ t: (k) => zhDict[k] || k }));
 assert.ok(settingsTree.includes('DeepSeek-V4.1-Flash'), '横向模型条应渲染 DeepSeek-V4.1-Flash');
 assert.ok(settingsTree.includes('"type":"svg"'), '26 周贡献网格 SVG 应成功渲染');
 
@@ -1144,6 +1167,13 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 	}
 	assert.equal(qsaCalls, initCalls, '纯文本节点变动不得触发 DOM 全树扫描');
 	assert.equal(scheduledTimers, 0, '纯文本节点变动不得排期节流定时器');
+	// 模拟 React 每秒刷新「深度求索中，用时 2 秒 …」的 characterData 变动：必须 0ms 同步替换且零全树扫描
+	const liveTickerNode = { nodeType: 3, nodeValue: '深度求索中，用时 2 秒 …' };
+	const menuNode = { nodeType: 3, nodeValue: '启用智能体团队协作' };
+	moCb([{ type: 'characterData', target: liveTickerNode }, { type: 'characterData', target: menuNode }]);
+	assert.equal(liveTickerNode.nodeValue, '正在编曲中 ♪，用时 2 秒 …', 'characterData 必须零延迟同步替换防闪烁');
+	assert.equal(menuNode.nodeValue, '启用乐队', '菜单文案「启用智能体团队协作」应同步替换为「启用乐队」');
+	assert.equal(qsaCalls, initCalls, 'characterData 拦截不得触发全树扫描');
 	// 模拟 20 次高频元素节点变动（nodeType=1）：400ms 内最多只合并排期 1 次，不得立即重复扫描
 	for (let i = 0; i < 20; i++) {
 		moCb([{ type: 'childList', addedNodes: [{ nodeType: 1 }] }]);

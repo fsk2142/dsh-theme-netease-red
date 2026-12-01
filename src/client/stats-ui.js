@@ -20,7 +20,7 @@ var STORAGE_KEY = 'ncm_red_stats_cache_v3';
 var LOCALE_ZH = {
 	nav: '律动统计',
 	title: '律动统计',
-	desc: '基于近半年 / 一年本机 DSH 会话日志增量归因（默认主指标：加权等效，支持点击日期与模型联动过滤）',
+	desc: '基于近半年 / 一年本机 DSH 日志生成的云村律动报告（默认主指标：加权等效，点击日历与曲目可联动点播筛选）',
 	refresh: '刷新',
 	hideCapsule: '全合一胶囊：开',
 	showCapsule: '全合一胶囊：关',
@@ -34,31 +34,31 @@ var LOCALE_ZH = {
 	mWeighted: '加权等效',
 	mTotal: '总 Tokens',
 	mNet: '净新消耗',
-	mCalls: '调用次数',
+	mCalls: '演奏次数',
 	wToday: '今日',
 	w7d: '7天',
 	w30d: '30天',
 	w90d: '90天',
 	wHalfYear: '半年',
 	wYear: '一年',
-	filterPrefix: '当前联动筛选：',
-	filterEmpty: '暂无筛选条件（点击下方日期格子或模型行即可联动过滤）',
+	filterPrefix: '当前点播筛选：',
+	filterEmpty: '暂无筛选条件（点击下方律动日历或曲目行即可联动过滤）',
 	clearFilter: '清除筛选',
-	kpiMainWeighted: '加权等效消耗（主指标）',
+	kpiMainWeighted: '加权等效律动（主指标）',
 	kpiMainTotal: '总消耗 Tokens',
 	kpiMainNet: '净新消耗（新入+输出）',
-	kpiMainCalls: '模型调用次数',
-	kpiHitRate: '平均缓存命中率',
-	kpiActive: '活跃天数 & 单日峰值',
-	kpiScope: '归因覆盖范围',
-	secDaily: '按日消耗记录',
-	secDailyHint: '悬停查看单日详情，点击任意日期格子可联动过滤下方模型与会话',
+	kpiMainCalls: '曲目演奏次数',
+	kpiHitRate: '平均旋律复用率',
+	kpiActive: '创作天数 & 单日峰值',
+	kpiScope: '专辑收录范围',
+	secDaily: '每日律动日历',
+	secDailyHint: '悬停查看单日创作记录，点击任意日期格子可联动过滤下方曲目',
 	tabGrid: '贡献网格',
-	tabTrend: '近14日趋势',
-	secModel: '按模型统计',
-	secModelHint: '调用次数 / 缓存命中 / 消耗量 / 占比 / 提供商（点击任意行可联动过滤）',
-	tabModels: '具体模型',
-	tabProviders: '提供商',
+	tabTrend: '近14日音浪',
+	secModel: '按曲目统计',
+	secModelHint: '演奏次数 / 复用率 / 消耗量 / 占比 / 唱片公司（点击任意行可联动过滤）',
+	tabModels: '具体曲目',
+	tabProviders: '唱片公司',
 	noData: '当前筛选条件下暂无已记录的 Token 消耗数据',
 	autoUpdateOn: '自动检查更新：开',
 	autoUpdateOff: '自动检查更新：关',
@@ -105,7 +105,16 @@ var LOCALE_ZH = {
 	popCacheRead: '缓存读取',
 	popOutputTok: '输出',
 	popSessionAvgSpeed: '均速 {v}',
-	streakBadge: '连续创作 {n} 天 ♪'
+	streakBadge: '连续创作 {n} 天 ♪',
+	updateHintBanner: '♪ 发现新版本 v{ver} — 请前往左侧「插件 → dsh-theme-netease-red」详情页查看并更新',
+	cfgStatsLabel: '启用律动统计与实时遥测',
+	cfgStatsDesc: '关闭后仅保留网易云红主题皮肤，暂停会话日志归因与底栏胶囊',
+	cfgPillLabel: '全合一底栏胶囊（自动收纳官方胶囊与 Token Saver）',
+	cfgPillDesc: '开启时单条显示全部指标并收起官方 3 枚胶囊与 Token Saver；关闭时全部恢复',
+	cfgUpdLabel: '自动检测新版本提示',
+	cfgUpdDesc: '在律动统计页顶部提示 GitHub 新版本，具体更新请在下方「版本」区操作',
+	cfgDiagLabel: '导出本地诊断日志',
+	cfgDiagDesc: '仅含缓存计数与错误日志，不含任何对话内容'
 };
 
 var LOCALE_EN = {
@@ -195,7 +204,16 @@ var LOCALE_EN = {
 	popCacheRead: 'Cache Read',
 	popOutputTok: 'Output',
 	popSessionAvgSpeed: 'avg {v}',
-	streakBadge: '{n}d streak ♪'
+	streakBadge: '{n}d streak ♪',
+	updateHintBanner: '♪ New version v{ver} available — open Plugins → dsh-theme-netease-red to update',
+	cfgStatsLabel: 'Enable Rhythm Stats & Live Telemetry',
+	cfgStatsDesc: 'Pause local attribution and capsule while keeping the NetEase Red theme',
+	cfgPillLabel: 'Unified Bottom Pill (Absorb Official Pills & Token Saver)',
+	cfgPillDesc: 'Show one unified pill when ON; restore all native pills when OFF',
+	cfgUpdLabel: 'Auto-check for Updates',
+	cfgUpdDesc: 'Show a subtle banner in Rhythm Stats when a newer release is available',
+	cfgDiagLabel: 'Export Diagnostic Log',
+	cfgDiagDesc: 'Operational counters & errors only; never includes chat content'
 };
 
 function fmtTpl(tpl, vars) {
@@ -261,12 +279,104 @@ function syncOfficialContextPill(hide) {
 	} catch (_) {}
 }
 
+var ncmEqDockEl = null;
+
+function positionEqDock() {
+	try {
+		if (!ncmEqDockEl || typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
+		var card = document.querySelector('[data-composer-card]');
+		if (!card || typeof card.getBoundingClientRect !== 'function') {
+			ncmEqDockEl.style.display = 'none';
+			return;
+		}
+		var rect = card.getBoundingClientRect();
+		if (rect.width < 120 || rect.height < 20) {
+			ncmEqDockEl.style.display = 'none';
+			return;
+		}
+		ncmEqDockEl.style.display = 'flex';
+		ncmEqDockEl.style.left = Math.round(rect.left) + 'px';
+		var wPx = Math.round(rect.width) + 'px';
+		ncmEqDockEl.style.width = wPx;
+		if (document.documentElement && document.documentElement.style && typeof document.documentElement.style.setProperty === 'function') {
+			document.documentElement.style.setProperty('--ncm-composer-w', wPx);
+		}
+		ncmEqDockEl.style.top = Math.max(4, Math.round(rect.top - 22)) + 'px';
+	} catch (_) {}
+}
+
+function mountEqDock() {
+	try {
+		if (typeof document === 'undefined' || !document.body) return function () {};
+		var el = document.createElement('div');
+		el.className = 'ncm-eq-dock';
+		el.setAttribute('data-plugin', PLUGIN_ID);
+		el.setAttribute('aria-hidden', 'true');
+		// 42 根错落节奏的云村红跳动频谱条（宇宙终极答案 42）
+		var barCount = 42;
+		for (var i = 0; i < barCount; i++) {
+			var bar = document.createElement('span');
+			bar.className = 'ncm-eq-col';
+			var dur = (0.62 + ((i * 19) % 7) * 0.09).toFixed(2) + 's';
+			var del = (((i * 13) % 11) * 0.07).toFixed(2) + 's';
+			if (bar.style && typeof bar.style.setProperty === 'function') {
+				bar.style.setProperty('--ncm-eq-dur', dur);
+				bar.style.setProperty('--ncm-eq-del', del);
+			}
+			el.appendChild(bar);
+		}
+		document.body.appendChild(el);
+		ncmEqDockEl = el;
+		positionEqDock();
+		var onResize = function () { positionEqDock(); };
+		if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+			window.addEventListener('resize', onResize);
+		}
+		return function () {
+			if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+				window.removeEventListener('resize', onResize);
+			}
+			try { el.remove(); } catch (_) {}
+			if (ncmEqDockEl === el) ncmEqDockEl = null;
+		};
+	} catch (_) {
+		return function () {};
+	}
+}
+
 function syncStreamingState(isStreaming) {
 	try {
 		if (typeof document === 'undefined' || !document.documentElement) return;
-		if (isStreaming) document.documentElement.setAttribute('data-ncm-streaming', '1');
-		else document.documentElement.removeAttribute('data-ncm-streaming');
+		if (isStreaming) {
+			document.documentElement.setAttribute('data-ncm-streaming', '1');
+			positionEqDock();
+		} else {
+			document.documentElement.removeAttribute('data-ncm-streaming');
+		}
 	} catch (_) {}
+}
+
+var NCM_MENU_TEXT_MAP = {
+	'模型': '曲目',
+	'推理等级': '音质',
+	'思考等级': '音质',
+	'启用智能体团队协作': '启用乐队',
+	'启用团队': '启用乐队'
+};
+
+function rewriteNcmTextNode(node) {
+	if (!node || node.nodeType !== 3 || typeof node.nodeValue !== 'string') return false;
+	var v = node.nodeValue;
+	if (v.indexOf('深度求索中') >= 0) {
+		node.nodeValue = v.replace('深度求索中', '正在编曲中 ♪');
+		return true;
+	}
+	var trimmed = v.trim();
+	if (Object.prototype.hasOwnProperty.call(NCM_MENU_TEXT_MAP, trimmed)) {
+		node.nodeValue = v.replace(trimmed, NCM_MENU_TEXT_MAP[trimmed]);
+		return true;
+	}
+	return false;
 }
 
 function scanNcmDomEnhancements() {
@@ -432,12 +542,13 @@ function scanNcmDomEnhancements() {
 			}
 		}
 
-		// 6) 标记空会话 Hero 欢迎区黑胶唱机徽章
-		var heroEls = document.querySelectorAll('[class$="_hero"]:not([data-ncm-hero-vinyl="1"]), [class*="_hero "]:not([data-ncm-hero-vinyl="1"]), [class*="_hero_"]:not([data-ncm-hero-vinyl="1"])');
-		for (var hi = 0; hi < heroEls.length; hi++) {
-			var he = heroEls[hi];
-			if (he && typeof he.querySelector === 'function' && he.querySelector('[data-composer-card]')) {
-				if (he.getAttribute('data-ncm-hero-vinyl') !== '1') he.setAttribute('data-ncm-hero-vinyl', '1');
+		// 6) 刷新输入框上方条形律动光条坐标，并替换模型菜单文案（曲目 / 音质 / 启用乐队）
+		positionEqDock();
+		var menuNodes = document.querySelectorAll('[role="menu"] *, [role="dialog"] *, [data-radix-popper-content-wrapper] *, [class*="_panel"] *, [class*="_menu"] *');
+		for (var mi = 0; mi < menuNodes.length; mi++) {
+			var mn = menuNodes[mi];
+			if (mn && mn.childNodes && mn.childNodes.length === 1 && mn.childNodes[0].nodeType === 3) {
+				rewriteNcmTextNode(mn.childNodes[0]);
 			}
 		}
 
@@ -454,17 +565,32 @@ function scanNcmDomEnhancements() {
 
 function hasRelevantDomMutation(records) {
 	if (!Array.isArray(records) || records.length === 0) return true;
+	var needScan = false;
 	for (var i = 0; i < records.length; i++) {
 		var r = records[i];
 		if (!r) continue;
-		if (r.type === 'attributes') return true;
+		// 同步零延迟拦截「深度求索中」计时刷新与菜单文案，彻底消除闪烁且不触发全树扫描
+		if (r.type === 'characterData') {
+			rewriteNcmTextNode(r.target);
+			continue;
+		}
+		if (r.type === 'attributes') {
+			needScan = true;
+			continue;
+		}
 		if (r.type === 'childList' && r.addedNodes && r.addedNodes.length > 0) {
 			for (var j = 0; j < r.addedNodes.length; j++) {
-				if (r.addedNodes[j] && r.addedNodes[j].nodeType === 1) return true;
+				var an = r.addedNodes[j];
+				if (!an) continue;
+				if (an.nodeType === 3) {
+					rewriteNcmTextNode(an);
+				} else if (an.nodeType === 1) {
+					needScan = true;
+				}
 			}
 		}
 	}
-	return false;
+	return needScan;
 }
 
 function installNcmDomEnhancer() {
@@ -519,6 +645,7 @@ function installNcmDomEnhancer() {
 	observer.observe(document.body, {
 		childList: true,
 		subtree: true,
+		characterData: true,
 		attributes: true,
 		attributeFilter: ['aria-expanded', 'data-expanded', 'data-open', 'data-chat-running']
 	});
@@ -1244,7 +1371,7 @@ function NetEaseStatsSectionInner(props) {
 		),
 		react.createElement('div', { style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t('kpiScope')),
-			react.createElement('div', { style: S.kpiVal }, meta.mainSessionCount + ' 主会话'),
+			react.createElement('div', { style: S.kpiVal }, meta.mainSessionCount + ' 主专辑'),
 			react.createElement('div', { style: S.kpiSub }, '共 ' + meta.attributedSessions + ' 会话 · 含 ' + meta.subagentSessionCount + ' 个子 Agent')
 		)
 	);
@@ -1307,6 +1434,17 @@ function NetEaseStatsSectionInner(props) {
 			})
 	);
 
+	var updateBanner = (upd && upd.hasUpdate)
+		? react.createElement('div', {
+			style: {
+				display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px',
+				padding: '9px 14px', borderRadius: '10px', marginBottom: '12px',
+				border: '1px solid rgba(236,65,65,0.35)', background: 'rgba(236,65,65,0.08)',
+				color: '#EC4141', fontSize: '12.5px', fontWeight: '600'
+			}
+		}, fmtTpl(t('updateHintBanner'), { ver: upd.latestVersion }))
+		: null;
+
 	var updateBar = react.createElement('div', {
 		style: {
 			display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
@@ -1315,36 +1453,131 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.11')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.12')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error
 					? react.createElement('span', { style: { color: '#22A06B' } }, '✓ ' + t('latestLabel'))
-					: (upd && upd.error ? react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)', whiteSpace: 'nowrap', flexShrink: 0 } }, upd.error) : null))
+					: null)
 		),
 		react.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } },
-			upd && upd.hasUpdate ? react.createElement('button', {
-				style: S.btnRed,
-				onClick: function () {
-					if (typeof navigator !== 'undefined' && navigator.clipboard) navigator.clipboard.writeText(upd.tgzUrl).catch(function () {});
-					setCopiedKey('tgz'); setTimeout(function () { setCopiedKey(''); }, 1800);
-				}
-			}, copiedKey === 'tgz' ? t('copied') : t('copyTgz')) : null,
-			upd && upd.hasUpdate ? react.createElement('button', {
-				style: S.btn,
-				onClick: function () {
-					if (typeof navigator !== 'undefined' && navigator.clipboard) navigator.clipboard.writeText(upd.cliCommand).catch(function () {});
-					setCopiedKey('cli'); setTimeout(function () { setCopiedKey(''); }, 1800);
-				}
-			}, copiedKey === 'cli' ? t('copied') : t('copyCli')) : null,
 			react.createElement('button', { style: S.btn, disabled: updBusy, onClick: function () { runUpdateCheck(true); } }, updBusy ? t('checkingUpdate') : t('checkUpdateNow')),
-			react.createElement('button', { style: S.btn, onClick: function () { downloadDiagLog(err); } }, t('exportDiag')),
-			react.createElement('button', { style: S.btn, disabled: busy, onClick: function () { updateConfig({ autoUpdateCheck: cfg.autoUpdateCheck === false }); } }, cfg.autoUpdateCheck === false ? t('autoUpdateOff') : t('autoUpdateOn')),
-			react.createElement('button', { style: S.btn, disabled: busy, onClick: function () { updateConfig({ statsEnabled: false }); } }, t('disableStats'))
+			react.createElement('button', { style: S.btn, onClick: function () { downloadDiagLog(err); } }, t('exportDiag'))
 		)
 	);
 
-	return react.createElement('div', { style: S.root }, header, ctrlBar, filterBar, kpiCards, dailyCard, modelCard, updateBar);
+	return react.createElement('div', {
+		style: { width: '100%', height: '100%', overflowY: 'auto', padding: '24px 32px', boxSizing: 'border-box' }
+	},
+		react.createElement('div', { style: Object.assign({}, S.root, { margin: '0 auto' }) },
+			updateBanner, header, ctrlBar, filterBar, kpiCards, dailyCard, modelCard, updateBar
+		)
+	);
+}
+
+function SidebarRhythmIcon(props) {
+	var size = (props && Number(props.size)) || 16;
+	return react.createElement(VinylDiscSvg, { size: size, spin: Boolean(props && props.active) });
+}
+
+function PluginBundleConfigCardInner(props) {
+	var t = (props && typeof props.t === 'function') ? props.t : function (k) { return LOCALE_ZH[k] || k; };
+	var cfgState = react.useState(function () {
+		return (sharedPayload && sharedPayload.config) || { statsEnabled: true, capsuleEnabled: true, autoUpdateCheck: true, mergeSaveTokenPill: true };
+	});
+	var cfg = cfgState[0];
+	var setCfg = cfgState[1];
+	var busyState = react.useState(false);
+	var busy = busyState[0];
+	var setBusy = busyState[1];
+
+	react.useEffect(function () {
+		var alive = true;
+		fetchStatsShared(false).then(function (json) {
+			if (alive && json && json.config) setCfg(json.config);
+		}).catch(function () {});
+		return function () { alive = false; };
+	}, []);
+
+	var applyPatch = function (patch) {
+		var next = Object.assign({}, cfg, patch);
+		setCfg(next);
+		setBusy(true);
+		syncSaveTokenStrip(computeShouldHideSaveToken(next));
+		syncOfficialContextPill(computeShouldHideOfficialCtx(next));
+		if (sharedPayload) sharedPayload = Object.assign({}, sharedPayload, { config: next });
+		fetch('/netease-red/config', {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify(patch)
+		})
+			.then(function (r) { return r.ok ? r.json() : null; })
+			.then(function (res) {
+				if (res && res.config) {
+					setCfg(res.config);
+					if (sharedPayload) sharedPayload = Object.assign({}, sharedPayload, { config: res.config });
+				}
+				if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ncm-stats-config-changed'));
+			})
+			.catch(function () {})
+			.finally(function () { setBusy(false); });
+	};
+
+	var rowCss = {
+		display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px',
+		padding: '10px 0', borderBottom: '1px solid var(--dsw-alias-border-l1, #ECECEF)'
+	};
+	var toggleBtn = function (on, onClick) {
+		return react.createElement('button', {
+			type: 'button',
+			disabled: busy,
+			onClick: onClick,
+			style: {
+				minWidth: '58px', padding: '4px 12px', borderRadius: '999px', fontSize: '12px', fontWeight: '600',
+				cursor: 'pointer', border: on ? '1px solid #EC4141' : '1px solid var(--dsw-alias-border-l2)',
+				background: on ? '#EC4141' : 'var(--dsw-alias-bg-layer-2)',
+				color: on ? '#FFFFFF' : 'var(--dsw-alias-label-secondary)'
+			}
+		}, on ? 'ON' : 'OFF');
+	};
+
+	return react.createElement('div', { style: { fontSize: '13px', color: 'var(--dsw-alias-label-primary)' } },
+		react.createElement('div', { style: rowCss },
+			react.createElement('div', null,
+				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgStatsLabel')),
+				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgStatsDesc'))
+			),
+			toggleBtn(cfg.statsEnabled !== false, function () { applyPatch({ statsEnabled: cfg.statsEnabled === false }); })
+		),
+		react.createElement('div', { style: rowCss },
+			react.createElement('div', null,
+				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgPillLabel')),
+				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgPillDesc'))
+			),
+			toggleBtn(cfg.capsuleEnabled !== false, function () {
+				var nextOn = cfg.capsuleEnabled === false;
+				applyPatch({ capsuleEnabled: nextOn, mergeSaveTokenPill: nextOn });
+			})
+		),
+		react.createElement('div', { style: rowCss },
+			react.createElement('div', null,
+				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgUpdLabel')),
+				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgUpdDesc'))
+			),
+			toggleBtn(cfg.autoUpdateCheck !== false, function () { applyPatch({ autoUpdateCheck: cfg.autoUpdateCheck === false }); })
+		),
+		react.createElement('div', { style: Object.assign({}, rowCss, { borderBottom: 'none' }) },
+			react.createElement('div', null,
+				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgDiagLabel')),
+				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgDiagDesc'))
+			),
+			react.createElement('button', { type: 'button', style: S.btn, onClick: function () { downloadDiagLog(null); } }, t('exportDiag'))
+		)
+	);
+}
+
+function PluginBundleConfigCard(props) {
+	try { return PluginBundleConfigCardInner(props); } catch (_) { return null; }
 }
 
 function NetEaseStatsSection(props) {
@@ -1633,9 +1866,11 @@ function apply(ctx) {
 		}
 		syncSaveTokenStrip(computeShouldHideSaveToken(sharedPayload && sharedPayload.config));
 		syncOfficialContextPill(computeShouldHideOfficialCtx(sharedPayload && sharedPayload.config));
+		var unmountEqDock = mountEqDock();
 		var stopDomEnhancer = installNcmDomEnhancer();
 		return function () {
 			stopDomEnhancer();
+			unmountEqDock();
 			syncSaveTokenStrip(false);
 			syncOfficialContextPill(false);
 			syncStreamingState(false);
@@ -1652,15 +1887,32 @@ function apply(ctx) {
 			}, PLUGIN_ID + ': locale dictionaries');
 
 			var t = sCtx.locale.bind(NS);
-			sCtx.slots.inject('settings.section', function () {
+			// 像 dsh-context 一样注册到左侧「新会话」下方的全局面板列表（不再占用设置侧栏）
+			sCtx.slots.inject('sidebar.panellist', function () {
 				return sCtx.slots.register({
-					name: 'settings.section',
-					id: 'netease-red-token-stats',
-					order: 28,
+					name: 'sidebar.panellist',
+					id: 'netease-red-rhythm',
+					order: 35,
 					label: function () { return t('nav'); },
+					locale: NS
+				}, SidebarRhythmIcon);
+			});
+			sCtx.slots.inject('main', function () {
+				return sCtx.slots.register({
+					name: 'main',
+					key: 'netease-red-rhythm',
 					locale: NS,
 					inject: function () { return { t: t }; }
 				}, NetEaseStatsSection);
+			});
+			// 将插件开关设置挂载到「插件 → dsh-theme-netease-red」详情页（与官方版本更新区紧邻）
+			sCtx.slots.inject('plugins.bundle.config', function () {
+				return sCtx.slots.register({
+					name: 'plugins.bundle.config',
+					key: PLUGIN_ID,
+					locale: NS,
+					inject: function () { return { t: t }; }
+				}, PluginBundleConfigCard);
 			});
 			sCtx.slots.inject('conversation.composer.dock', function () {
 				return sCtx.slots.register({
