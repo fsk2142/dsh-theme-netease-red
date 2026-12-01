@@ -336,13 +336,36 @@ function positionEqDock(force) {
 		}
 		var l = Math.round(rect.left);
 		var w = Math.round(rect.width);
-		var top = Math.max(4, Math.round(rect.top - 31));
-		var geom = l + ',' + w + ',' + top;
+		var anchorTop = rect.top;
+		var containers = [];
+		var seat = typeof card.closest === 'function' ? card.closest('[data-composer-seat]') : null;
+		if (seat) containers.push(seat);
+		if (card.parentElement && card.parentElement !== seat) containers.push(card.parentElement);
+		for (var ci = 0; ci < containers.length; ci++) {
+			var cNode = containers[ci];
+			if (!cNode || !cNode.children) continue;
+			for (var si = 0; si < cNode.children.length; si++) {
+				var sib = cNode.children[si];
+				if (!sib || sib === card || typeof sib.getBoundingClientRect !== 'function') continue;
+				if (typeof sib.contains === 'function' && sib.contains(card)) continue;
+				var sibCls = String(sib.className || '');
+				if (sibCls.indexOf('ncm-capsule-popover') >= 0 || sibCls.indexOf('ncm-dock-wrap') >= 0 || sibCls.indexOf('ncm-eq-dock') >= 0) continue;
+				if (typeof sib.getAttribute === 'function' && sib.getAttribute('data-plugin') === PLUGIN_ID) continue;
+				var sr = sib.getBoundingClientRect();
+				if (sr && sr.width >= 80 && sr.height >= 16 && sr.bottom <= rect.top + 16 && sr.top < anchorTop && (rect.top - sr.top) <= 280) {
+					anchorTop = sr.top;
+				}
+			}
+		}
+		var top = Math.max(4, Math.round(anchorTop - 31));
+		var popOpen = Boolean(document.querySelector('.ncm-capsule-popover'));
+		var geom = l + ',' + w + ',' + top + ',' + (popOpen ? '1' : '0');
 		if (geom === ncmEqLastGeom) return;
 		ncmEqLastGeom = geom;
 		ncmEqDockEl.style.left = l + 'px';
 		ncmEqDockEl.style.width = w + 'px';
 		ncmEqDockEl.style.top = top + 'px';
+		ncmEqDockEl.style.opacity = popOpen ? '0' : '';
 	} catch (_) {}
 }
 
@@ -1273,7 +1296,7 @@ function downloadVinylReportCard(summary) {
 		var maxH = 1;
 		for (var hi = 0; hi < 24; hi++) if (hourlyTokens[hi] > maxH) maxH = hourlyTokens[hi];
 		var dateStamp = (summary && summary.todayKey) || new Date().toISOString().slice(0, 10);
-		var versionStr = (summary && summary.version) || '0.1.18';
+		var versionStr = (summary && summary.version) || '0.1.19';
 
 		var canvas = typeof document.createElement === 'function' ? document.createElement('canvas') : null;
 		var ctx2d = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
@@ -1959,7 +1982,7 @@ function NetEaseStatsSectionInner(props) {
 			onClick: function () {
 				var hInfo = (data && data.hourly) || {};
 				downloadVinylReportCard({
-					version: (data && data.version) || '0.1.18',
+					version: (data && data.version) || '0.1.19',
 					todayKey: todayKey,
 					topModel: groupRows.length > 0 ? groupRows[0].key : '—',
 					weightedText: fmtMetric(mainVal, metric),
@@ -2116,7 +2139,7 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.18')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.19')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error

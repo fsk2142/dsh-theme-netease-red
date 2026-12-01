@@ -1,6 +1,6 @@
 {
   "name": "dsh-theme-netease-red",
-  "version": "0.1.18",
+  "version": "0.1.19",
   "type": "module",
   "description": "DeepSeek Harness 网易云音乐标准红主题插件（双模式深浅色 + 反重力船板风格 Token 消耗分析与底栏实时遥测，适配 Windows 11 与 DSH 0.2.2-rc.1+）",
   "keywords": [

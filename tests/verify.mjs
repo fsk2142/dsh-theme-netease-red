@@ -21,7 +21,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.18', 'package.json version 应为 0.1.18');
+assert.equal(pkg.version, '0.1.19', 'package.json version 应为 0.1.19');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
@@ -644,7 +644,7 @@ rejectReason = null;
 // 诊断日志端点校验：返回版本、缓存大小与有界日志数组，不含敏感内容
 const diagRes = await invokeReq('/netease-red/diag');
 assert.equal(diagRes.status, 200, '/netease-red/diag 应返回 200');
-assert.equal(diagRes.json.version, '0.1.18');
+assert.equal(diagRes.json.version, '0.1.19');
 assert.ok(Array.isArray(diagRes.json.logs) && diagRes.json.logs.length > 0, '/netease-red/diag 应记录启动与聚合诊断日志');
 assert.ok(diagRes.json.caches && typeof diagRes.json.caches.liveStreamMapSize === 'number');
 
@@ -742,7 +742,7 @@ assert.ok(clientCode.includes('data-ncm-ws-icon="open"') && clientCode.includes(
 assert.ok(clientCode.includes('--ncm-composer-bezel') && clientCode.includes('#FAFAFB'), '应包含反重力同款灰底与外框渲染样式');
 assert.ok(clientCode.includes('data-ncm-play-btn="play"') && clientCode.includes('data-ncm-play-btn="stop"'), '应包含播放/暂停发送键样式');
 assert.ok(clientCode.includes('ncm-bar-wave') && clientCode.includes('data-ncm-streaming="1"'), '应包含流式音浪流光与黑胶加速规则');
-assert.ok(clientCode.includes('width: 448px'), '弹卡宽度应加大至 448px 防止底行折行');
+assert.ok(clientCode.includes('width: 520px') && clientCode.includes('max-width: min(100%, calc(100vw - 24px))'), '底栏胶囊与弹卡应固定 520px 等宽，防止 token 数值变化导致宽度抖动与错位');
 assert.ok(clientCode.includes('border-radius: 0 0 14px 14px') && clientCode.includes('justify-content: center') && clientCode.includes(':focus-within) .ncm-capsule-pill'), '底栏胶囊应保持紧凑居中并在聚焦输入时同步变红，42 根频谱条居中发散');
 assert.ok(clientCode.includes('%23D4A673'), '折叠态工作区图标应采用与 icon.svg 同款的竖向牛皮纸袋黑胶样式');
 assert.ok(clientCode.includes('ncm-tool-pulse') && clientCode.includes('ncm-heart-pop') && clientCode.includes('blockquote'), '应包含工具音轨脉动、乐评引用块与红心点赞动效');
@@ -1293,7 +1293,7 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 	assert.ok(readme.includes('ncm-red-fold-v2.json') && !readme.includes('ncm-red-fold-v1.json'), 'v0.1.17 P1: README 缓存文件名应与代码一致（ncm-red-fold-v2.json）');
 	assert.ok(!darkHtmlBlock[0].includes('--dsw-alias-bg-layer-1'), 'v0.1.17: html[data-ncm-theme="dark"] 不应保留被 body inline style 压制的 --dsw-alias-* 变量');
 	assert.ok(clientCode.includes('html[data-ncm-theme="dark"] [data-composer-card]') && clientCode.includes('0 0 0 5px #16161B'), 'v0.1.17 P2: 手动 dark 模式必须覆盖输入框与胶囊的深色 box-shadow 光环');
-	// v0.1.18 零闪烁与消除双层重影专项测试：同步拦截 nodeValue / data / textContent / setAttribute，卸载后完整还原
+	// v0.1.17 零闪烁与消除双层重影专项测试：同步拦截 nodeValue / data / textContent / setAttribute，卸载后完整还原
 	{
 		class FakeNode {
 			constructor(nodeType, tagName) { this.nodeType = nodeType; this.tagName = tagName || ''; this._nv = ''; this._tc = ''; }
@@ -1350,20 +1350,70 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 		exp2.apply(ctx2);
 		const tNode = new FakeCharData();
 		tNode.nodeValue = '深度探索中，用时 20 秒 …';
-		assert.equal(tNode.nodeValue, '正在演奏中 ♪，用时 20 秒 …', 'v0.1.18: nodeValue setter 必须 0ms 同步替换深度探索中');
+		assert.equal(tNode.nodeValue, '正在演奏中 ♪，用时 20 秒 …', 'v0.1.17: nodeValue setter 必须 0ms 同步替换深度探索中');
 		tNode.data = '深度探索中，用时 21 秒 …';
-		assert.equal(tNode.data, '正在演奏中 ♪，用时 21 秒 …', 'v0.1.18: CharacterData.data setter 必须 0ms 同步替换深度探索中');
+		assert.equal(tNode.data, '正在演奏中 ♪，用时 21 秒 …', 'v0.1.17: CharacterData.data setter 必须 0ms 同步替换深度探索中');
 		const spanEl = new FakeElement('SPAN');
 		spanEl.textContent = '深度探索中，用时 22 秒 …';
-		assert.equal(spanEl.textContent, '正在演奏中 ♪，用时 22 秒 …', 'v0.1.18: textContent setter 必须 0ms 同步替换深度探索中');
+		assert.equal(spanEl.textContent, '正在演奏中 ♪，用时 22 秒 …', 'v0.1.17: textContent setter 必须 0ms 同步替换深度探索中');
 		spanEl.setAttribute('data-text', '深度探索中，用时 20 秒 …');
-		assert.equal(spanEl.getAttribute('data-text'), '正在演奏中 ♪，用时 20 秒 …', 'v0.1.18: setAttribute 必须 0ms 同步替换流光伪元素属性防重影');
+		assert.equal(spanEl.getAttribute('data-text'), '正在演奏中 ♪，用时 20 秒 …', 'v0.1.17: setAttribute 必须 0ms 同步替换流光伪元素属性防重影');
 		const codeEl = new FakeElement('CODE');
 		codeEl.textContent = '深度探索中';
-		assert.equal(codeEl.textContent, '深度探索中', 'v0.1.18: CODE/PRE 代码块内的 textContent 不得被误改');
+		assert.equal(codeEl.textContent, '深度探索中', 'v0.1.17: CODE/PRE 代码块内的 textContent 不得被误改');
 		for (const fn of cleanupFns) fn();
-		assert.equal(Object.getOwnPropertyDescriptor(FakeNode.prototype, 'nodeValue').set, origNvSet, 'v0.1.18: 卸载插件后必须完整还原 Node.prototype.nodeValue');
-		assert.equal(FakeElement.prototype.setAttribute, origSetAttr, 'v0.1.18: 卸载插件后必须完整还原 Element.prototype.setAttribute');
+		assert.equal(Object.getOwnPropertyDescriptor(FakeNode.prototype, 'nodeValue').set, origNvSet, 'v0.1.17: 卸载插件后必须完整还原 Node.prototype.nodeValue');
+		assert.equal(FakeElement.prototype.setAttribute, origSetAttr, 'v0.1.17: 卸载插件后必须完整还原 Element.prototype.setAttribute');
+	}
+	// v0.1.17 频谱避让插话排队栏测试：输入框上方出现排队消息条时，频谱自动上移至排队条上方不遮挡文字
+	{
+		let eqEl = null;
+		const queuedBar = {
+			className: 'queued-bar',
+			getAttribute: () => null,
+			contains: () => false,
+			getBoundingClientRect: () => ({ left: 100, width: 600, top: 640, bottom: 688, height: 48 })
+		};
+		const composerCard = {
+			className: 'composer-card',
+			getBoundingClientRect: () => ({ left: 100, width: 600, top: 696, bottom: 800, height: 104 }),
+			closest: (sel) => (sel === '[data-composer-seat]' ? seatEl : null),
+			parentElement: null
+		};
+		const seatEl = { children: [queuedBar, composerCard] };
+		composerCard.parentElement = seatEl;
+		let loaded3 = null;
+		const sb3 = {
+			window: { __ModuleLoader__: { load: (e) => { loaded3 = e; } }, addEventListener: () => {}, removeEventListener: () => {} },
+			document: {
+				visibilityState: 'visible',
+				documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+				head: { appendChild: () => {} },
+				body: { appendChild: (el) => { if (el && el.className === 'ncm-eq-dock') eqEl = el; } },
+				createElement: () => ({ className: '', dataset: {}, style: { setProperty: () => {} }, setAttribute: () => {}, appendChild: () => {}, remove: () => {} }),
+				querySelector: (sel) => (sel === '[data-composer-card]' ? composerCard : null),
+				querySelectorAll: () => [],
+				addEventListener: () => {}, removeEventListener: () => {}
+			},
+			MutationObserver: class { observe() {} disconnect() {} },
+			localStorage: { getItem: () => null, setItem: () => {} },
+			fetch: async () => ({ ok: false, status: 500, headers: { get: () => '' }, json: async () => ({}) }),
+			setInterval: () => 1, clearInterval: () => {},
+			setTimeout: () => 1, clearTimeout: () => {},
+			CustomEvent: class {}
+		};
+		vm.runInNewContext(clientCode, sb3);
+		const exp3 = loaded3.factory(() => reactMock);
+		const ctx3 = {
+			theme: { overrideTokens: () => () => {} },
+			locale: { register: () => () => {}, bind: () => (k) => k },
+			slots: { inject: (_s, fn) => fn(), register: () => () => {} },
+			inject: (_d, cb) => cb(ctx3),
+			effect: (fn) => fn()
+		};
+		exp3.apply(ctx3);
+		assert.ok(eqEl, 'v0.1.17: 应挂载 .ncm-eq-dock');
+		assert.equal(eqEl.style.top, '609px', 'v0.1.17: 输入框上方有插话排队栏(top=640)时，频谱应自动上移至 640-31=609px，不得遮挡排队消息');
 	}
 
 }
