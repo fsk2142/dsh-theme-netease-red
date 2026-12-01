@@ -1,5 +1,5 @@
 /*
- * dsh-theme-netease-red — 客户端船板风「Token 消耗分析」看板 + 底栏实时遥测胶囊 (v0.1.9 多步轮次计时修复版)
+ * dsh-theme-netease-red — 客户端船板风「Token 消耗分析」看板 + 底栏实时遥测胶囊 (v0.1.7 修复版)
  *
  * 修复清单：
  * - 底栏胶囊改走轻量 `/netease-red/live`（按 sessionId 精确查询，不回退到旧会话，流式期间每 1.5s 实时刷新）
@@ -95,7 +95,15 @@ var LOCALE_ZH = {
 	pillCache: '缓存',
 	pillSaved: '省',
 	pillWaiting: '等待首次用量',
-	pillTitle: '实时遥测（悬停查看当前轮次详情，点击固定）'
+	pillTitle: '全合一实时遥测（悬停查看本轮与会话 Token 明细，点击固定）',
+	pillTurnsSteps: '{turns}轮 {steps}步',
+	pillAvgSpeed: '均 {v} tok/s',
+	popTokenUsage: 'Token 用量',
+	popCacheHit: '缓存命中',
+	popUncachedIn: '未缓存输入',
+	popCacheRead: '缓存读取',
+	popOutputTok: '输出',
+	popSessionAvgSpeed: '均速 {v}'
 };
 
 var LOCALE_EN = {
@@ -175,7 +183,15 @@ var LOCALE_EN = {
 	pillCache: 'Cache',
 	pillSaved: 'Saved',
 	pillWaiting: 'Waiting…',
-	pillTitle: 'Live telemetry (hover for turn details, click to pin)'
+	pillTitle: 'Unified live telemetry (hover for turn & session token details, click to pin)',
+	pillTurnsSteps: '{turns}T {steps}S',
+	pillAvgSpeed: 'avg {v} tok/s',
+	popTokenUsage: 'Token Usage',
+	popCacheHit: 'Cache Hit',
+	popUncachedIn: 'Uncached Input',
+	popCacheRead: 'Cache Read',
+	popOutputTok: 'Output',
+	popSessionAvgSpeed: 'avg {v}'
 };
 
 function fmtTpl(tpl, vars) {
@@ -226,6 +242,278 @@ function syncSaveTokenStrip(hide) {
 		if (hide) document.documentElement.setAttribute('data-ncm-hide-st-strip', '1');
 		else document.documentElement.removeAttribute('data-ncm-hide-st-strip');
 	} catch (_) {}
+}
+
+function computeShouldHideOfficialCtx(cfg) {
+	if (!cfg) return true;
+	return cfg.capsuleEnabled !== false && cfg.statsEnabled !== false;
+}
+
+function syncOfficialContextPill(hide) {
+	try {
+		if (typeof document === 'undefined' || !document.documentElement) return;
+		if (hide) document.documentElement.setAttribute('data-ncm-hide-official-ctx', '1');
+		else document.documentElement.removeAttribute('data-ncm-hide-official-ctx');
+	} catch (_) {}
+}
+
+function syncStreamingState(isStreaming) {
+	try {
+		if (typeof document === 'undefined' || !document.documentElement) return;
+		if (isStreaming) document.documentElement.setAttribute('data-ncm-streaming', '1');
+		else document.documentElement.removeAttribute('data-ncm-streaming');
+	} catch (_) {}
+}
+
+function scanNcmDomEnhancements() {
+	try {
+		if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
+
+		// 1) 标记输入栏里官方自带的 3 个统计胶囊（ContextMeter 圆环 + UsagePill Token 用量 + ActivityPill 轮次步数/均速）
+		var dockBtns = document.querySelectorAll('[data-composer-seat] button:not([data-ncm-official-ctx="1"]), [data-composer-card] button:not([data-ncm-official-ctx="1"])');
+		for (var i = 0; i < dockBtns.length; i++) {
+			var btn = dockBtns[i];
+			if (!btn || (typeof btn.closest === 'function' && btn.closest('.ncm-dock-wrap'))) continue;
+			var cls = String(btn.className || '');
+			if (cls.indexOf('ncm-capsule-pill') >= 0) continue;
+			var txt = String(btn.textContent || '').trim();
+			var label = String((btn.getAttribute && (btn.getAttribute('aria-label') || btn.getAttribute('title'))) || '');
+			var hasRingSvg = typeof btn.querySelector === 'function' && Boolean(btn.querySelector('svg circle'));
+			var isPctRing = hasRingSvg && /^\d{1,3}%$/.test(txt);
+			var isCtxLabel = /(上下文|context)/i.test(label) && (/%/.test(label) || /%/.test(txt));
+			var isUsagePill = /tok\b/i.test(txt) && /(缓存|cache)/i.test(txt);
+			var isActivityPill = (/\d+\s*轮\s*\d+\s*步/.test(txt) || /\d+\s*turns?/i.test(txt)) && (/tok\/s/i.test(txt) || /步/.test(txt));
+			if (isPctRing || isCtxLabel || isUsagePill || isActivityPill) {
+				if (btn.getAttribute('data-ncm-official-ctx') !== '1') {
+					btn.setAttribute('data-ncm-official-ctx', '1');
+				}
+			}
+		}
+
+		// 2) 标记侧栏工作区文件夹图标容器：展开 -> open（完整黑胶），折叠 -> closed（半露在唱片袋里的黑胶）
+		var wsRows = document.querySelectorAll('[data-row-key^="workspace:"], [class$="_projectRow"], [class*="_projectRow "], [class*="_projectRow_"]');
+		for (var j = 0; j < wsRows.length; j++) {
+			var row = wsRows[j];
+			if (!row || typeof row.querySelector !== 'function') continue;
+
+			var isOpen = null;
+			var expAttr = row.getAttribute ? row.getAttribute('aria-expanded') : null;
+			if (expAttr === 'true' || expAttr === 'false') {
+				isOpen = expAttr === 'true';
+			} else {
+				var expBtn = row.querySelector('[aria-expanded]');
+				if (expBtn && expBtn.getAttribute) {
+					var bExp = expBtn.getAttribute('aria-expanded');
+					if (bExp === 'true' || bExp === 'false') isOpen = bExp === 'true';
+				}
+			}
+			if (isOpen === null && row.getAttribute) {
+				var dExp = row.getAttribute('data-expanded') || row.getAttribute('data-open');
+				if (dExp === 'true' || dExp === '1') isOpen = true;
+				else if (dExp === 'false' || dExp === '0') isOpen = false;
+			}
+			if (isOpen === null) {
+				var nextEl = row.nextElementSibling;
+				var nextKey = nextEl && nextEl.getAttribute ? String(nextEl.getAttribute('data-row-key') || '') : '';
+				isOpen = nextKey.indexOf('session:') === 0 || nextKey.indexOf('overflow:') === 0;
+			}
+
+			var iconWrap = row.querySelector('[class$="_folder"], [class*="_folder "], [class*="_folder_"]') ||
+				row.querySelector('[class$="_slot"], [class*="_slot "], [class*="_slot_"]');
+			if (!iconWrap) {
+				var firstSvg = row.querySelector('svg');
+				if (firstSvg && firstSvg.parentElement && firstSvg.parentElement !== row) {
+					iconWrap = firstSvg.parentElement;
+				}
+			}
+			if (iconWrap && typeof iconWrap.setAttribute === 'function') {
+				var desired = isOpen ? 'open' : 'closed';
+				if (iconWrap.getAttribute('data-ncm-ws-icon') !== desired) {
+					iconWrap.setAttribute('data-ncm-ws-icon', desired);
+				}
+			}
+		}
+
+		// 3) 标记发送/停止按钮为播放器「播放 ▶ / 暂停 ❚❚」键
+		var cards = document.querySelectorAll('[data-composer-card]');
+		for (var ci = 0; ci < cards.length; ci++) {
+			var card = cards[ci];
+			if (!card || typeof card.querySelectorAll !== 'function') continue;
+			var cardBtns = card.querySelectorAll('button');
+			var targetBtn = null;
+			var btnMode = 'play';
+			for (var bi = 0; bi < cardBtns.length; bi++) {
+				var cb = cardBtns[bi];
+				if (!cb || (typeof cb.closest === 'function' && cb.closest('.ncm-dock-wrap'))) continue;
+				var lbl = String((cb.getAttribute && (cb.getAttribute('aria-label') || cb.getAttribute('title'))) || '');
+				var bType = String((cb.getAttribute && cb.getAttribute('type')) || '').toLowerCase();
+				if (/(停止|中止|取消生成|stop|abort|cancel)/i.test(lbl)) {
+					targetBtn = cb;
+					btnMode = 'stop';
+					break;
+				}
+				if (bType === 'submit' || /(发送|send|submit)/i.test(lbl)) {
+					targetBtn = cb;
+					btnMode = 'play';
+				}
+			}
+			// 兜底：若发送键未写 aria-label，匹配输入卡片末尾的无文字纯图标圆形按钮
+			if (!targetBtn && cardBtns.length > 0) {
+				var lastBtn = cardBtns[cardBtns.length - 1];
+				if (lastBtn && !(typeof lastBtn.closest === 'function' && lastBtn.closest('.ncm-dock-wrap')) &&
+					!String(lastBtn.textContent || '').trim() && typeof lastBtn.querySelector === 'function' && lastBtn.querySelector('svg')) {
+					targetBtn = lastBtn;
+					btnMode = document.querySelector('[data-chat-running]') ? 'stop' : 'play';
+				}
+			}
+			if (targetBtn && typeof targetBtn.setAttribute === 'function') {
+				if (targetBtn.getAttribute('data-ncm-play-btn') !== btnMode) {
+					targetBtn.setAttribute('data-ncm-play-btn', btnMode);
+				}
+			}
+		}
+
+		// 4) 标记运行中会话行「正在播放」呼吸红条与迷你音阶
+		var runningRows = document.querySelectorAll('[data-row-key^="session:"]');
+		var anyRunning = Boolean(document.querySelector('[data-chat-running]'));
+		for (var ri = 0; ri < runningRows.length; ri++) {
+			var sRow = runningRows[ri];
+			if (!sRow || typeof sRow.getAttribute !== 'function') continue;
+			var isRun = sRow.getAttribute('data-chat-running') !== null ||
+				String(sRow.className || '').indexOf('_running') >= 0 ||
+				(typeof sRow.querySelector === 'function' && Boolean(sRow.querySelector('[data-chat-running], [class*="_running"]')));
+			if (isRun) {
+				anyRunning = true;
+				if (sRow.getAttribute('data-ncm-now-playing') !== '1') sRow.setAttribute('data-ncm-now-playing', '1');
+			} else if (sRow.getAttribute('data-ncm-now-playing') === '1') {
+				sRow.removeAttribute('data-ncm-now-playing');
+			}
+		}
+		if (anyRunning) syncStreamingState(true);
+
+		// 5) 标记思考链折叠标题（编曲中红线）
+		var thinkBtns = document.querySelectorAll('button[aria-expanded]:not([data-ncm-thinking-hdr="1"]), summary:not([data-ncm-thinking-hdr="1"])');
+		for (var ti = 0; ti < thinkBtns.length; ti++) {
+			var tb = thinkBtns[ti];
+			if (!tb || (typeof tb.closest === 'function' && (tb.closest('[data-composer-card]') || tb.closest('[data-row-key]')))) continue;
+			var tTxt = String(tb.textContent || '').trim();
+			if (/^(思考过程|深度思考|正在思考|已思考|Thinking|Thought|Reasoning)/i.test(tTxt)) {
+				if (tb.getAttribute('data-ncm-thinking-hdr') !== '1') tb.setAttribute('data-ncm-thinking-hdr', '1');
+			}
+		}
+
+		// 6) 标记空会话 Hero 欢迎区黑胶唱机徽章
+		var heroEls = document.querySelectorAll('[class$="_hero"]:not([data-ncm-hero-vinyl="1"]), [class*="_hero "]:not([data-ncm-hero-vinyl="1"]), [class*="_hero_"]:not([data-ncm-hero-vinyl="1"])');
+		for (var hi = 0; hi < heroEls.length; hi++) {
+			var he = heroEls[hi];
+			if (he && typeof he.querySelector === 'function' && he.querySelector('[data-composer-card]')) {
+				if (he.getAttribute('data-ncm-hero-vinyl') !== '1') he.setAttribute('data-ncm-hero-vinyl', '1');
+			}
+		}
+
+		// 7) 标记 Markdown 代码块标题栏音轨红线与唱片指示灯
+		var codeHdrs = document.querySelectorAll('[class*="_codeBlock"] [class*="_banner"]:not([data-ncm-track-hdr="1"]), [class*="_codeBlock"] [class*="_header"]:not([data-ncm-track-hdr="1"])');
+		for (var chi = 0; chi < codeHdrs.length; chi++) {
+			var chEl = codeHdrs[chi];
+			if (chEl && typeof chEl.setAttribute === 'function' && chEl.getAttribute('data-ncm-track-hdr') !== '1') {
+				chEl.setAttribute('data-ncm-track-hdr', '1');
+			}
+		}
+	} catch (_) {}
+}
+
+function hasRelevantDomMutation(records) {
+	if (!Array.isArray(records) || records.length === 0) return true;
+	for (var i = 0; i < records.length; i++) {
+		var r = records[i];
+		if (!r) continue;
+		if (r.type === 'attributes') return true;
+		if (r.type === 'childList' && r.addedNodes && r.addedNodes.length > 0) {
+			for (var j = 0; j < r.addedNodes.length; j++) {
+				if (r.addedNodes[j] && r.addedNodes[j].nodeType === 1) return true;
+			}
+		}
+	}
+	return false;
+}
+
+function installNcmDomEnhancer() {
+	var MIN_SCAN_INTERVAL_MS = 400;
+	var lastScanAt = Date.now();
+	var pendingTimer = null;
+	var pendingFrame = false;
+	var disposed = false;
+
+	scanNcmDomEnhancements();
+	if (typeof MutationObserver !== 'function' || typeof document === 'undefined' || !document.body) {
+		return function () {};
+	}
+
+	var runScan = function () {
+		pendingFrame = false;
+		if (disposed) return;
+		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+		lastScanAt = Date.now();
+		scanNcmDomEnhancements();
+	};
+
+	var schedule = function (records) {
+		if (disposed) return;
+		if (records && !hasRelevantDomMutation(records)) return;
+		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+		if (pendingFrame || pendingTimer !== null) return;
+
+		var elapsed = Date.now() - lastScanAt;
+		if (elapsed < MIN_SCAN_INTERVAL_MS) {
+			pendingTimer = setTimeout(function () {
+				pendingTimer = null;
+				if (disposed) return;
+				if (typeof requestAnimationFrame === 'function') {
+					pendingFrame = true;
+					requestAnimationFrame(runScan);
+				} else {
+					runScan();
+				}
+			}, MIN_SCAN_INTERVAL_MS - elapsed);
+			return;
+		}
+		if (typeof requestAnimationFrame === 'function') {
+			pendingFrame = true;
+			requestAnimationFrame(runScan);
+		} else {
+			runScan();
+		}
+	};
+
+	var observer = new MutationObserver(schedule);
+	observer.observe(document.body, {
+		childList: true,
+		subtree: true,
+		attributes: true,
+		attributeFilter: ['aria-expanded', 'data-expanded', 'data-open', 'data-chat-running']
+	});
+	return function () {
+		disposed = true;
+		if (pendingTimer !== null) {
+			clearTimeout(pendingTimer);
+			pendingTimer = null;
+		}
+		try { observer.disconnect(); } catch (_) {}
+		try {
+			if (typeof document.querySelectorAll === 'function') {
+				var tagged = document.querySelectorAll('[data-ncm-ws-icon], [data-ncm-official-ctx], [data-ncm-play-btn], [data-ncm-now-playing], [data-ncm-thinking-hdr], [data-ncm-hero-vinyl], [data-ncm-track-hdr]');
+				for (var k = 0; k < tagged.length; k++) {
+					tagged[k].removeAttribute('data-ncm-ws-icon');
+					tagged[k].removeAttribute('data-ncm-official-ctx');
+					tagged[k].removeAttribute('data-ncm-play-btn');
+					tagged[k].removeAttribute('data-ncm-now-playing');
+					tagged[k].removeAttribute('data-ncm-thinking-hdr');
+					tagged[k].removeAttribute('data-ncm-hero-vinyl');
+					tagged[k].removeAttribute('data-ncm-track-hdr');
+				}
+			}
+		} catch (_) {}
+	};
 }
 
 var saveTokenAvailable = null;
@@ -667,6 +955,7 @@ function NetEaseStatsSectionInner(props) {
 			.then(function (res) {
 				sharedEtag = '';
 				if (res && res.config) syncSaveTokenStrip(computeShouldHideSaveToken(res.config));
+					syncOfficialContextPill(computeShouldHideOfficialCtx(res.config));
 				setTick(function (k) { return k + 1; });
 				if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ncm-stats-config-changed'));
 			})
@@ -932,7 +1221,7 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.9')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.10')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error
@@ -1014,6 +1303,7 @@ function ComposerTelemetryPillInner(props) {
 				if (!alive || !json) return;
 				setLiveResp(json);
 				var streaming = Boolean(json.session && json.session.telemetry && json.session.telemetry.streaming);
+				syncStreamingState(streaming);
 				var nextMs = streaming ? 1500 : 6000;
 				if (nextMs !== currentMs) {
 					if (timer !== null) clearInterval(timer);
@@ -1022,6 +1312,7 @@ function ComposerTelemetryPillInner(props) {
 				}
 				var shouldHide = computeShouldHideSaveToken(json.config);
 				syncSaveTokenStrip(shouldHide);
+				syncOfficialContextPill(computeShouldHideOfficialCtx(json.config));
 				if (shouldHide) {
 					fetchSaveTokenSummary().then(function (st) { if (alive && st) setStInfo(st); });
 				}
@@ -1056,6 +1347,7 @@ function ComposerTelemetryPillInner(props) {
 	var shouldHideSt = computeShouldHideSaveToken(cfg);
 	if ((liveResp && liveResp.enabled === false) || cfg.statsEnabled === false || cfg.capsuleEnabled === false) {
 		syncSaveTokenStrip(false);
+		syncOfficialContextPill(false);
 		return null;
 	}
 
@@ -1108,7 +1400,7 @@ function ComposerTelemetryPillInner(props) {
 						color: (tel && tel.turnCacheHitPercent >= 50) ? '#22A06B' : '#EC4141',
 						fontVariantNumeric: 'tabular-nums'
 					}
-				}, t('popCacheRate') + ' ' + (tel ? tel.turnCacheHitPercent.toFixed(1) : '0.0') + '%')
+				}, t('popCacheRate') + ' ' + (tel ? tel.turnCacheHitPercent.toFixed(2) : '0.00') + '%')
 			)
 		),
 		react.createElement('div', { style: Object.assign({}, rowStyle, { marginBottom: '10px' }) },
@@ -1132,14 +1424,28 @@ function ComposerTelemetryPillInner(props) {
 			)
 			: null,
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--dsw-alias-border-l1, #ECECEF)', borderBottom: '1px solid var(--dsw-alias-border-l1, #ECECEF)', marginBottom: '8px' } },
-			react.createElement('strong', { style: { fontSize: '13px', color: 'var(--dsw-alias-label-primary)' } }, t('popSessionTotal')),
-			react.createElement('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' } },
-				fmtTpl(t('popTurnsCalls'), { turns: tel ? tel.totalTurns : 0, calls: tel ? tel.totalCalls : 0 })
-			)
+			react.createElement('strong', { style: { fontSize: '13px', color: 'var(--dsw-alias-label-primary)' } }, t('popTokenUsage')),
+			react.createElement('strong', { style: valStyle }, curSess && curSess.totalTokens > 0 ? (fmtInt(curSess.totalTokens) + ' tok') : '—')
 		),
-		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', fontSize: '12px', fontVariantNumeric: 'tabular-nums' } },
+		react.createElement('div', { style: rowStyle },
+			react.createElement('span', { style: labelStyle }, t('popCacheHit')),
+			react.createElement('span', { style: Object.assign({}, valStyle, { color: avgCache >= 50 ? '#22A06B' : '#EC4141' }) }, avgCache.toFixed(2) + '%')
+		),
+		react.createElement('div', { style: rowStyle },
+			react.createElement('span', { style: labelStyle }, t('popUncachedIn')),
+			react.createElement('span', { style: valStyle }, curSess ? (fmtInt(curSess.uncachedInputTokens || 0) + ' tok') : '—')
+		),
+		react.createElement('div', { style: rowStyle },
+			react.createElement('span', { style: labelStyle }, t('popCacheRead')),
+			react.createElement('span', { style: valStyle }, curSess ? (fmtInt(curSess.cacheReadTokens || 0) + ' tok') : '—')
+		),
+		react.createElement('div', { style: Object.assign({}, rowStyle, { marginBottom: '9px' }) },
+			react.createElement('span', { style: labelStyle }, t('popOutputTok')),
+			react.createElement('span', { style: valStyle }, curSess ? (fmtInt(curSess.outputTokens || 0) + ' tok') : '—')
+		),
+		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', paddingTop: '8px', borderTop: '1px solid var(--dsw-alias-border-l1, #ECECEF)', fontSize: '12px', fontVariantNumeric: 'tabular-nums' } },
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
-				react.createElement('div', { className: 'ncm-playhead-bar', style: { width: '80px', height: '6px', borderRadius: '99px', background: 'var(--dsw-alias-bg-layer-3, #EFEFF2)', border: '1px solid var(--dsw-alias-border-l2)' } },
+				react.createElement('div', { className: 'ncm-playhead-bar', style: { width: '76px', height: '6px', borderRadius: '99px', background: 'var(--dsw-alias-bg-layer-3, #EFEFF2)', border: '1px solid var(--dsw-alias-border-l2)' } },
 					react.createElement('div', { style: { position: 'relative', height: '100%', width: Math.max(ctxTokens > 0 ? 6 : 0, ctxPct) + '%', background: 'linear-gradient(90deg, #C20C0C, #EC4141)', borderRadius: '99px' } },
 						ctxTokens > 0 ? react.createElement('span', { className: 'ncm-playhead-dot' }) : null
 					)
@@ -1147,13 +1453,15 @@ function ComposerTelemetryPillInner(props) {
 				react.createElement('strong', { style: { color: '#22A06B' } }, fmtTok(ctxTokens) + '/' + fmtTok(limit) + ' (' + ctxPct + '%)')
 			),
 			react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } },
-				t('popAvgCache') + ' ',
-				react.createElement('strong', { style: { color: avgCache >= 50 ? '#22A06B' : '#EC4141' } }, avgCache.toFixed(1) + '%')
+				fmtTpl(t('popTurnsCalls'), { turns: tel ? tel.totalTurns : 0, calls: tel ? tel.totalCalls : 0 }) +
+				(tel && tel.sessionAvgTokPerSec > 0 ? (' · ' + fmtTpl(t('popSessionAvgSpeed'), { v: fmtSpeed(tel.sessionAvgTokPerSec) })) : '')
 			)
 		)
 	) : null;
 
 	var displaySpeed = tel && (tel.streamTokPerSec || tel.e2eTokPerSec);
+	var sessAvgSpeed = tel && tel.sessionAvgTokPerSec > 0 ? tel.sessionAvgTokPerSec : 0;
+	var sessTotalTok = curSess && curSess.totalTokens > 0 ? curSess.totalTokens : 0;
 
 	return react.createElement('div', {
 		className: 'ncm-dock-wrap',
@@ -1185,8 +1493,14 @@ function ComposerTelemetryPillInner(props) {
 				: react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('pillWaiting')),
 			hasUsage && displaySpeed ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
 			hasUsage && displaySpeed ? react.createElement('span', null, displaySpeed.toFixed(0) + ' tok/s') : null,
+			hasUsage && tel ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
+			hasUsage && tel ? react.createElement('span', null, fmtTpl(t('pillTurnsSteps'), { turns: tel.totalTurns, steps: tel.totalSteps || tel.totalCalls })) : null,
+			hasUsage && sessAvgSpeed ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
+			hasUsage && sessAvgSpeed ? react.createElement('span', null, fmtTpl(t('pillAvgSpeed'), { v: sessAvgSpeed.toFixed(0) })) : null,
+			hasUsage && sessTotalTok ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
+			hasUsage && sessTotalTok ? react.createElement('span', null, fmtTok(sessTotalTok) + ' tok') : null,
 			hasUsage ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
-			hasUsage ? react.createElement('span', null, t('pillCache') + ' ' + Math.round(avgCache) + '%') : null,
+			hasUsage ? react.createElement('span', null, t('pillCache') + ' ' + avgCache.toFixed(2) + '%') : null,
 			(shouldHideSt && stInfo && stInfo.avoidedTokens > 0) ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
 			(shouldHideSt && stInfo && stInfo.avoidedTokens > 0) ? react.createElement('span', { style: { color: '#22A06B', fontWeight: '600' } }, t('pillSaved') + ' ' + fmtTok(stInfo.avoidedTokens)) : null
 		)
@@ -1223,8 +1537,13 @@ function apply(ctx) {
 			document.body.appendChild(bar);
 		}
 		syncSaveTokenStrip(computeShouldHideSaveToken(sharedPayload && sharedPayload.config));
+		syncOfficialContextPill(computeShouldHideOfficialCtx(sharedPayload && sharedPayload.config));
+		var stopDomEnhancer = installNcmDomEnhancer();
 		return function () {
+			stopDomEnhancer();
 			syncSaveTokenStrip(false);
+			syncOfficialContextPill(false);
+			syncStreamingState(false);
 			tag.remove();
 			if (bar) bar.remove();
 		};

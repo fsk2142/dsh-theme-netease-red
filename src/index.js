@@ -1,17 +1,14 @@
 /**
- * dsh-theme-netease-red — 宿主侧插件（v0.1.9 多步轮次计时修复版）
+ * dsh-theme-netease-red — 宿主侧插件（v0.1.7 全面修复版）
  *
  * 修复清单：
- * - 日历日推进构建 182/365 天桶（修复夏令时 DST 下少一天的问题）
+ * - 日历日推进构建 182 天桶（修复夏令时 DST 下少一天的问题）
  * - lastEventTime 对所有事件更新 + 轻量 `/netease-red/live` 实时流式端点（按 sessionId 精确查询，不串会话）
- * - 适配 DSH 真实流式事件 `assistant/chunk`（含 text-delta / reasoning-delta / tool-call-delta / usage / finish）
- * - 适配 DSH 真实 `agent/assistant-stream` 帧（{ frame } 载荷，sessionId 位于 frame.attemptId 冒号前）
- * - `session/event` 按 DSH 真实双参签名 (session, event) 订阅
- * - extractStreamTiming 解析 assistant/message 与 assistant/attempt 内嵌的紧凑流记录（time0 + dt[] 增量）
- * - 僵尸流超时回收：超过 60s 无新分片且未收到结算事件时自动结束 streaming
+ * - 实时追踪 `assistant/delta` / `assistant/thinking` / `llm/first-token` 精确记录 TTFT 与流式耗时，严格区分流式速度与端到端速度
+ * - slices 与 daily182 严格统一为近 182 天口径
  * - extractContextWindowFromEvent 仅认明确字段（去除 limit/window/capacity 误匹配）
  * - isNewerVersion 完整支持 SemVer prerelease 比较
- * - readAllTitles 分批拉取全部会话标题（不截断前 60 条）
+ * - readTitles 分批拉取全部会话标题（不截断前 60 条）
  * - 所有路由（/stats /live /update-check /config）统一接入 connection.requestRejection 安全围栏
  * - 移除 /stats 响应中的冗余 sessionsById / topSessions / today，体积大幅瘦身
  * - readBody 超限时主动 destroy 请求防止悬挂连接
@@ -19,7 +16,7 @@
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.9';
+const PLUGIN_VERSION = '0.1.10';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
@@ -310,6 +307,8 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 	let currentTurnMeasuredDecodeMs = 0;
 	let currentTurnMeasuredDecodeTokens = 0;
 	let currentTurnMeasuredLlmMs = 0;
+	let sessionTotalDecodeMs = 0;
+	let sessionTotalDecodeTokens = 0;
 	let prevTurnEndContext = 0;
 	let lastAssistantEv = null;
 	let lastStreamInfo = null;
@@ -498,6 +497,8 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 		if (stepDecode >= 50) {
 			currentTurnMeasuredDecodeMs += stepDecode;
 			currentTurnMeasuredDecodeTokens += output;
+			sessionTotalDecodeMs += stepDecode;
+			sessionTotalDecodeTokens += output;
 		}
 
 		currentStepStartTs = 0;
@@ -519,28 +520,34 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 		let decodeOutput = currentTurnMeasuredDecodeTokens > 0 ? currentTurnMeasuredDecodeTokens : currentTurnOutput;
 
 		if (isStreaming && live) {
-			// turn 级：整轮起点 -> 现在（step/start 不再重置 turnStartTs）
-			const startRef = live.turnStartTs || currentTurnStartTs || nowTs;
-			totalMs = Math.max(0, nowTs - startRef);
-			// turn 级 TTFT：整轮首个 token - 整轮起点
-			if (live.turnFirstTokenTs > startRef) {
-				ttftMs = live.turnFirstTokenTs - startRef;
+			// v0.1.9/0.1.10 严格分离 turn 级与 step 级计时：
+			// - totalMs / e2e 始终锚定整个 turn 的起点（turnStartTs），绝不被后续 step/start 覆盖
+			// - streamMs / streamTokPerSec 仅使用当前正在流式输出的 step（stepFirstTokenTs & stepDeltaChars），绝不混入已结算旧步的 token
+			const turnStartRef = live.turnStartTs || currentTurnStartTs || live.stepStartTs || nowTs;
+			const stepStartRef = live.stepStartTs || currentStepStartTs || turnStartRef;
+			const stepFirstTok = live.stepFirstTokenTs || 0;
+			const turnFirstTok = live.turnFirstTokenTs || stepFirstTok;
+			totalMs = Math.max(0, nowTs - turnStartRef);
+			if (turnFirstTok > turnStartRef) {
+				ttftMs = turnFirstTok - turnStartRef;
+			} else if (stepFirstTok > stepStartRef) {
+				ttftMs = stepFirstTok - stepStartRef;
 			} else {
 				ttftMs = 0;
 			}
-			// step 级：当前这一步的解码时长（与下面 decodeOutput 的分子同源）
-			if (live.stepFirstTokenTs > 0) {
-				streamMs = Math.max(0, nowTs - live.stepFirstTokenTs);
+			const liveStepTokens = live.stepDeltaChars > 0 ? Math.round(live.stepDeltaChars / 2.8) : 0;
+			if (stepFirstTok > 0 && nowTs > stepFirstTok) {
+				// 若距末分片已停顿超过 1.5s（等待结算/工具调用），冻结分母至 lastChunkTs 避免速度单调衰减
+				const streamEndRef = (live.lastChunkTs > stepFirstTok && (nowTs - live.lastChunkTs) > 1500)
+					? live.lastChunkTs
+					: nowTs;
+				streamMs = Math.max(0, streamEndRef - stepFirstTok);
 			} else {
 				streamMs = 0;
 			}
-			// e2e 分子 = 整轮累计输出（已落盘步 + 当前步估算）
-			if (live.deltaChars > 0) {
-				effectiveOutput = Math.max(effectiveOutput, Math.round(live.deltaChars / 2.8));
-			}
-			// 流式速度分子 = 当前步输出（必须是 step 级，不能复用整轮累计值）
-			const stepTokens = Math.round((live.stepDeltaChars || 0) / 2.8);
-			decodeOutput = stepTokens > 0 ? stepTokens : 0;
+			// 200ms 最小流式窗口防首包瞬时尖峰；分子仅用本步新增输出 token
+			decodeOutput = streamMs >= 200 ? liveStepTokens : 0;
+			effectiveOutput = currentTurnOutput + liveStepTokens;
 		} else {
 			if (totalMs === 0) {
 				if (currentTurnEndTs > currentTurnStartTs && currentTurnStartTs > 0) {
@@ -572,7 +579,10 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 			: 0;
 
 		const turnInput = currentTurnUncached + currentTurnCacheRead + currentTurnCacheWrite;
-		const turnCacheHitPercent = turnInput > 0 ? Math.round((currentTurnCacheRead / turnInput) * 1000) / 10 : 0;
+		const turnCacheHitPercent = turnInput > 0 ? Math.round((currentTurnCacheRead / turnInput) * 10000) / 100 : 0;
+		const sessionAvgTokPerSec = sessionTotalDecodeMs >= 50 && sessionTotalDecodeTokens > 0
+			? Math.round((sessionTotalDecodeTokens / (sessionTotalDecodeMs / 1000)) * 10) / 10
+			: 0;
 		const turnNetDelta = Math.max(0, lastContextInput - prevTurnEndContext) || (currentTurnUncached + currentTurnOutput);
 		const ratio = estimateReasoningRatio(lastAssistantEv, currentTurnOutput, currentTurnReasoning, lastStreamInfo);
 
@@ -582,6 +592,8 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 			turnSteps: currentTurnSteps,
 			totalTurns: Math.max(1, userTurnCount),
 			totalCalls: samples.length,
+			totalSteps: samples.length,
+			sessionAvgTokPerSec,
 			totalMs: Math.round(totalMs),
 			ttftMs: Math.round(ttftMs),
 			streamMs: Math.round(hasDistinctStream ? streamMs : 0),
@@ -850,19 +862,15 @@ function mountWebStats(webCtx, getConnection) {
 	let inflight = null;
 	let listMemo = { at: 0, value: null };
 	const sessionFoldCache = new Map();
-	// 实时流式遥测追踪器（turn 级 + step 级状态分开）：
-	// sessionId -> { streaming, turnStartTs, turnFirstTokenTs, deltaChars,
-	//                stepStartTs, stepFirstTokenTs, stepDeltaChars, lastChunkTs,
-	//                lastCompletedTtftMs, lastCompletedStreamMs }
+	// 实时流式遥测追踪器（严格分离 turn 级与 step 级计时，杜绝多步串台与首包虚高）
 	const liveStreamMap = new Map();
 	const pruneStaleStream = (st, nowTs) => {
 		if (!st || !st.streaming) return st;
-		const refTs = st.lastChunkTs || st.stepFirstTokenTs || st.turnFirstTokenTs || st.turnStartTs || 0;
+		const refTs = st.lastChunkTs || st.stepFirstTokenTs || st.stepStartTs || st.turnStartTs || 0;
 		if (refTs > 0 && nowTs - refTs > LIVE_STREAM_IDLE_TIMEOUT_MS) {
-			if (st.turnFirstTokenTs > 0 && st.turnStartTs > 0 && st.turnFirstTokenTs > st.turnStartTs && st.lastCompletedTtftMs === 0) {
-				st.lastCompletedTtftMs = st.turnFirstTokenTs - st.turnStartTs;
-			}
-			if (st.stepFirstTokenTs > 0) {
+			const baseStart = st.stepStartTs || st.turnStartTs;
+			if (baseStart > 0 && st.stepFirstTokenTs > baseStart) {
+				st.lastCompletedTtftMs = st.stepFirstTokenTs - baseStart;
 				st.lastCompletedStreamMs = Math.max(0, refTs - st.stepFirstTokenTs);
 			}
 			st.streaming = false;
@@ -1188,12 +1196,17 @@ function mountWebStats(webCtx, getConnection) {
 			};
 		}
 
-		let totIn = 0, totCR = 0;
+		let totUncached = 0, totCR = 0, totCW = 0, totOut = 0;
 		for (const s of res.samples) {
-			totIn += s.cacheMiss + s.cacheRead + s.cacheWrite;
+			totUncached += s.cacheMiss;
 			totCR += s.cacheRead;
+			totCW += s.cacheWrite;
+			totOut += s.output;
 		}
-		const avgCache = totIn > 0 ? Math.round((totCR / totIn) * 1000) / 10 : 0;
+		const totIn = totUncached + totCR + totCW;
+		const totAll = totIn + totOut;
+		// 缓存命中率保留 2 位小数（99.00% 级别）
+		const avgCache = totIn > 0 ? Math.round((totCR / totIn) * 10000) / 100 : 0;
 
 		return {
 			enabled: true,
@@ -1205,6 +1218,11 @@ function mountWebStats(webCtx, getConnection) {
 				contextTokens: res.lastContextInput,
 				contextLimit: res.lastContextWindow || inferContextWindow(res.latestModel),
 				cacheHitPercent: avgCache,
+				totalTokens: totAll,
+				uncachedInputTokens: totUncached,
+				cacheReadTokens: totCR,
+				cacheWriteTokens: totCW,
+				outputTokens: totOut,
 				telemetry: res.telemetry
 			}
 		};
@@ -1243,7 +1261,7 @@ function mountWebStats(webCtx, getConnection) {
 				let liveDeltaSig = 0;
 				for (const v of liveStreamMap.values()) {
 					pruneStaleStream(v, now);
-					if (v.streaming) liveDeltaSig += v.deltaChars + 1;
+					if (v.streaming) liveDeltaSig += (v.stepDeltaChars || 0) + 1;
 				}
 				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${liveDeltaSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}"`;
 				cached = { at: now, payload, json, etag };
@@ -1264,11 +1282,8 @@ function mountWebStats(webCtx, getConnection) {
 			if (!st) {
 				st = {
 					streaming: false,
-					// turn 级：整轮起点与整轮首个 token（不随 step 重置）
 					turnStartTs: 0,
 					turnFirstTokenTs: 0,
-					deltaChars: 0,
-					// step 级：当前步起点、当前步首个 token、当前步字符数
 					stepStartTs: 0,
 					stepFirstTokenTs: 0,
 					stepDeltaChars: 0,
@@ -1301,8 +1316,6 @@ function mountWebStats(webCtx, getConnection) {
 			const st = ensureLiveState(sid);
 
 			if (kind === 'start') {
-				// agent/assistant-stream 的 start 代表「一次 LLM attempt 开始」，
-				// 一个 turn 内可能有多个 step/attempt（工具调用），因此它只重置 step 级状态。
 				st.streaming = true;
 				if (!st.turnStartTs) st.turnStartTs = nowTs;
 				st.stepStartTs = nowTs;
@@ -1314,28 +1327,24 @@ function mountWebStats(webCtx, getConnection) {
 				if (!st.streaming) {
 					st.streaming = true;
 					if (!st.turnStartTs) st.turnStartTs = nowTs;
+					if (!st.stepStartTs) st.stepStartTs = nowTs;
 				}
 				const ch = frame.chunk && typeof frame.chunk === 'object' ? frame.chunk : frame;
 				const ct = String(ch.type || '').toLowerCase();
-				const isFirstTokenChunk = ct.includes('delta') || ct === 'text' || ct === 'reasoning' || ct === 'thinking' || !ct;
-				if (isFirstTokenChunk) {
-					if (!st.turnFirstTokenTs) st.turnFirstTokenTs = nowTs;
+				if (ct.includes('delta') || ct === 'text' || ct === 'reasoning' || ct === 'thinking' || !ct) {
 					if (!st.stepFirstTokenTs) st.stepFirstTokenTs = nowTs;
+					if (!st.turnFirstTokenTs) st.turnFirstTokenTs = nowTs;
 				}
 				st.lastChunkTs = nowTs;
 				const text = ch.delta || ch.text || ch.reasoning || ch.thinking || ch.argumentsDelta || '';
-				const add = typeof text === 'string' && text.length > 0 ? text.length : 4;
-				st.deltaChars += add;
-				st.stepDeltaChars += add;
+				if (typeof text === 'string' && text.length > 0) st.stepDeltaChars += text.length;
+				else st.stepDeltaChars += 4;
 				invalidated = true;
 			} else if (kind === 'end') {
-				// 单次 attempt 结束：结算当前 step 的 TTFT / 解码时长，但整轮起点保持不变
-				const stepAnchor = st.stepFirstTokenTs > 0 ? st.stepFirstTokenTs : 0;
-				if (stepAnchor > 0) {
-					if (st.turnFirstTokenTs > 0 && st.turnStartTs > 0 && st.lastCompletedTtftMs === 0) {
-						st.lastCompletedTtftMs = st.turnFirstTokenTs - st.turnStartTs;
-					}
-					st.lastCompletedStreamMs = Math.max(0, nowTs - stepAnchor);
+				const baseStart = st.stepStartTs || st.turnStartTs;
+				if (baseStart > 0 && st.stepFirstTokenTs > baseStart) {
+					st.lastCompletedTtftMs = st.stepFirstTokenTs - baseStart;
+					st.lastCompletedStreamMs = Math.max(0, nowTs - st.stepFirstTokenTs);
 				}
 				st.streaming = false;
 				invalidated = true;
@@ -1351,16 +1360,14 @@ function mountWebStats(webCtx, getConnection) {
 				(ev && (ev.sessionId || (ev.data && ev.data.sessionId))) ||
 				''
 			);
-			const nowTs = Date.now();
+			const nowTs = Number(ev && ev.time) || Date.now();
 
 			if (sid) {
 				const st = ensureLiveState(sid);
 				if (type === 'turn/start' || type === 'user/message') {
-					// 真·新轮次：重置 turn 级 + step 级全部状态
 					st.streaming = true;
 					st.turnStartTs = nowTs;
 					st.turnFirstTokenTs = 0;
-					st.deltaChars = 0;
 					st.stepStartTs = nowTs;
 					st.stepFirstTokenTs = 0;
 					st.stepDeltaChars = 0;
@@ -1368,7 +1375,7 @@ function mountWebStats(webCtx, getConnection) {
 					st.lastCompletedTtftMs = 0;
 					st.lastCompletedStreamMs = 0;
 				} else if (type === 'step/start') {
-					// 同一轮次内的新一步：只重置 step 级，turn 起点保持不变
+					// 关键修复：step/start 只重置本步计时，绝不覆盖 turnStartTs / turnFirstTokenTs
 					st.streaming = true;
 					if (!st.turnStartTs) st.turnStartTs = nowTs;
 					st.stepStartTs = nowTs;
@@ -1379,23 +1386,26 @@ function mountWebStats(webCtx, getConnection) {
 					if (!st.streaming) {
 						st.streaming = true;
 						if (!st.turnStartTs) st.turnStartTs = nowTs;
+						if (!st.stepStartTs) st.stepStartTs = nowTs;
 					}
-					if (!st.turnFirstTokenTs) st.turnFirstTokenTs = nowTs;
 					if (!st.stepFirstTokenTs) st.stepFirstTokenTs = nowTs;
+					if (!st.turnFirstTokenTs) st.turnFirstTokenTs = nowTs;
 					st.lastChunkTs = nowTs;
 					const text = ev && ev.data && (ev.data.delta || ev.data.text || ev.data.content || ev.data.thinking || (ev.data.chunk && (ev.data.chunk.delta || ev.data.chunk.text)));
-					const add = typeof text === 'string' ? text.length : 4;
-					st.deltaChars += add;
-					st.stepDeltaChars += add;
-				} else if (type === 'assistant/message' || type === 'assistant/attempt' || type === 'turn/end') {
-					// 结算：整轮 TTFT 只在首次结算时记录（不受后续 step 覆盖）
-					if (st.turnFirstTokenTs > 0 && st.turnStartTs > 0 && st.turnFirstTokenTs > st.turnStartTs && st.lastCompletedTtftMs === 0) {
-						st.lastCompletedTtftMs = st.turnFirstTokenTs - st.turnStartTs;
-					}
-					if (st.stepFirstTokenTs > 0) {
+					if (typeof text === 'string') st.stepDeltaChars += text.length;
+					else st.stepDeltaChars += 4;
+				} else if (type === 'assistant/message' || type === 'assistant/attempt') {
+					const baseStart = st.stepStartTs || st.turnStartTs;
+					if (baseStart > 0 && st.stepFirstTokenTs > baseStart) {
+						st.lastCompletedTtftMs = st.stepFirstTokenTs - baseStart;
 						st.lastCompletedStreamMs = Math.max(0, nowTs - st.stepFirstTokenTs);
 					}
+					st.stepDeltaChars = 0;
 					st.streaming = false;
+				} else if (type === 'turn/end') {
+					st.streaming = false;
+					st.turnStartTs = 0;
+					st.turnFirstTokenTs = 0;
 				}
 			}
 

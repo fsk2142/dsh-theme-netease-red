@@ -1,5 +1,5 @@
 /**
- * 自动化验收测试（v0.1.9 多步轮次计时修复验收）：
+ * 自动化验收测试（v0.1.7 全面修复验收）：
  * 覆盖全部 P0 (1-4)、P1 (5-9)、P2 (10-17) 及「流式速度 vs 端到端速度区分」断言。
  */
 import assert from 'node:assert/strict';
@@ -16,7 +16,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.9', 'package.json version 必须与本次发布版本一致');
+assert.equal(pkg.version, '0.1.10', 'package.json version 应为 0.1.10');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 
@@ -199,6 +199,43 @@ const liveSessions = [
 					{ type: 'text-chunks', time0: now - 19000, index: 1, dt: [4000, 5000], chunks: ['d', 'e', 'f'] }
 				],
 				usage: { inputTokens: 8000, cacheReadTokens: 12000, cacheWriteTokens: 0, outputTokens: 2900 }
+			}
+		}]
+	},
+	// v0.1.9/0.1.10 关键回归：多步轮次（2 个已结算步骤共输出 2400 tok，随后第 3 步刚开始流式吐字）
+	{
+		id: 'sess-multistep',
+		seq: 6,
+		header: { id: 'sess-multistep', title: '多步轮次防虚高测试', createdAt: now - 50000 },
+		snapshotEvents: () => [{
+			type: 'turn/start',
+			time: now - 20000,
+			data: { turn: 1 }
+		}, {
+			type: 'step/start',
+			time: now - 19500,
+			data: { turn: 1, step: 1 }
+		}, {
+			type: 'assistant/message',
+			time: now - 12000,
+			data: {
+				turn: 1, step: 1,
+				message: { source: { provider: 'deepseek', model: 'DeepSeek-V4.1-Flash' } },
+				stream: [{ type: 'text-chunks', time0: now - 18000, index: 0, dt: [3000, 3000], texts: ['a', 'b', 'c'] }],
+				usage: { inputTokens: 1000, cacheReadTokens: 99000, cacheWriteTokens: 0, outputTokens: 1200 }
+			}
+		}, {
+			type: 'step/start',
+			time: now - 11000,
+			data: { turn: 1, step: 2 }
+		}, {
+			type: 'assistant/message',
+			time: now - 4000,
+			data: {
+				turn: 1, step: 2,
+				message: { source: { provider: 'deepseek', model: 'DeepSeek-V4.1-Flash' } },
+				stream: [{ type: 'text-chunks', time0: now - 10000, index: 0, dt: [3000, 3000], texts: ['d', 'e', 'f'] }],
+				usage: { inputTokens: 500, cacheReadTokens: 99500, cacheWriteTokens: 0, outputTokens: 1200 }
 			}
 		}]
 	},
@@ -411,7 +448,7 @@ assert.ok(sumDaily365 >= 1050000 && sumDaily365 < 2000000, '一年窗口应包�
 assert.equal(res1.json.sessionsById, undefined, 'P2-11: /stats 不再下发冗余 sessionsById');
 assert.equal(res1.json.topSessions, undefined, 'P2-12: /stats 不再下发客户端零引用的 topSessions');
 assert.equal(res1.json.today, undefined, 'P2-12: /stats 不再下发客户端零引用的 today');
-assert.equal(res1.json.meta.mainSessionCount, 4);
+assert.equal(res1.json.meta.mainSessionCount, 5);
 assert.equal(res1.json.meta.subagentSessionCount, 1);
 
 // ETag 304 校验
@@ -456,6 +493,33 @@ assert.ok(liveAttempt.json.session.telemetry !== null, 'assistant/attempt 场景
 assert.equal(liveAttempt.json.session.telemetry.ttftMs, 2000, 'assistant/attempt 应精确算出 TTFT=2000ms');
 assert.equal(liveAttempt.json.session.telemetry.streamMs, 4000, 'assistant/attempt 应精确算出 streamMs=4000ms');
 
+// v0.1.9/0.1.10 关键回归：多步轮次 turn/step 计时分离，杜绝 9787 / 19200 tok/s 虚高
+{
+	const msSess = { id: 'sess-multistep', header: { id: 'sess-multistep' } };
+	for (const h of eventHandlers) {
+		h(msSess, { type: 'turn/start', time: now - 20000, data: { turn: 1 } });
+		h(msSess, { type: 'step/start', time: now - 1000, data: { turn: 1, step: 3 } });
+	}
+	for (const sh of streamHandlers) {
+		sh({ frame: { type: 'start', attemptId: 'sess-multistep:3', revision: 1, turn: 1, step: 3, time: now - 900 } });
+		sh({ frame: { type: 'chunk', attemptId: 'sess-multistep:3', revision: 1, turn: 1, step: 3, time: now - 500, chunk: { type: 'text-delta', delta: '本步流式输出测试文本大约二十八个字符长度内容' } } });
+	}
+	const liveMs = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': 'sess-multistep' } });
+	const telMs = liveMs.json.session.telemetry;
+	assert.equal(telMs.streaming, true, '多步第 3 步应处于 streaming=true');
+	assert.ok(telMs.e2eTokPerSec > 0 && telMs.e2eTokPerSec < 500, `多步轮次 e2e 不得被 step/start 截断导致虚高（当前 ${telMs.e2eTokPerSec}）`);
+	assert.ok(telMs.streamTokPerSec >= 0 && telMs.streamTokPerSec < 500, `单步流式不得混入已结算旧步 token 导致 19200 tok/s 虚高（当前 ${telMs.streamTokPerSec}）`);
+	assert.equal(liveMs.json.session.cacheHitPercent, 99.25, '全会话缓存命中率应精确保留 2 位小数（198500/200000 = 99.25%）');
+	assert.equal(liveMs.json.session.totalTokens, 202400, '全会话 totalTokens 应精确汇总所有步骤');
+	assert.equal(liveMs.json.session.uncachedInputTokens, 1500);
+	assert.equal(liveMs.json.session.cacheReadTokens, 198500);
+	assert.equal(liveMs.json.session.outputTokens, 2400);
+	assert.ok(telMs.sessionAvgTokPerSec > 0 && telMs.sessionAvgTokPerSec < 500, `全会话均速应为合理值（当前 ${telMs.sessionAvgTokPerSec}）`);
+	for (const sh of streamHandlers) {
+		sh({ frame: { type: 'end', attemptId: 'sess-multistep:3', revision: 1, turn: 1, step: 3, time: now - 100 } });
+	}
+}
+
 // 验证 DSH v2 真实 agent/assistant-stream 签名：{ frame }（无顶层 sessionId，sessionId 位于 frame.attemptId 冒号前，用 frame.type）
 for (const sh of streamHandlers) {
 	sh({ frame: { type: 'start', attemptId: 'sess-brand-new:1', revision: 1, turn: 1, step: 1, time: now - 3000 } });
@@ -495,61 +559,6 @@ const resAfterDelta = await invokeReq('/netease-red/stats', { headers: { 'if-non
 assert.equal(resAfterDelta.status, 200, 'P0-3: assistant/delta 必须使 /stats 失效且更新 ETag，不得继续返回 304');
 assert.notEqual(resAfterDelta.headers.etag, res1.headers.etag);
 
-// =========================================================================
-// v0.1.9 回归：多步轮次的耗时必须覆盖整轮（step/start 不得重置 turnStartTs）
-// 以及流式速度的分子必须与分母同源（step 级 token / step 级时长）
-// 注意：实时追踪器以 Date.now() 记账，因此这里用真实 sleep 推进时钟。
-// =========================================================================
-{
-	const multiSessionId = 'sess-multistep';
-	const multiSession = { id: multiSessionId, header: { id: multiSessionId, title: '多步轮次' } };
-	const fireAll = (ev) => { for (const h of eventHandlers) h(multiSession, ev); };
-	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-	// 整轮开始
-	fireAll({ type: 'user/message', time: Date.now(), data: { text: '多步任务', message: { source: { kind: 'user' } } } });
-	fireAll({ type: 'turn/start', seq: 1, time: Date.now(), data: { turn: 1 } });
-	await sleep(250);
-
-	// 第 1 步：落盘 100 tok（与 250ms 时长匹配，避免测试数据本身失真）
-	fireAll({ type: 'step/start', seq: 2, time: Date.now(), data: { turn: 1, step: 1 } });
-	await sleep(250);
-	fireAll({
-		type: 'assistant/message', seq: 3, time: Date.now(),
-		data: {
-			turn: 1, step: 1,
-			message: { source: { model: 'deepseek-chat' }, content: [{ type: 'text', text: 'x' }] },
-			usage: { inputTokens: 1000, cacheReadTokens: 50000, outputTokens: 100 },
-			stream: [{ type: 'text-chunks', time0: Date.now() - 250, index: 0, dt: Array(20).fill(10), texts: Array(20).fill('abcdefghij'), lastTime: Date.now() }]
-		}
-	});
-
-	// 第 2 步：这里旧实现会把 turnStartTs 重置为「现在」
-	fireAll({ type: 'step/start', seq: 4, time: Date.now(), data: { turn: 1, step: 2 } });
-	await sleep(250);
-	for (let i = 0; i < 10; i++) {
-		fireAll({ type: 'assistant/chunk', seq: 10 + i, time: Date.now(), data: { turn: 1, step: 2, chunk: { type: 'text-delta', index: 0, text: '0123456789' } } });
-	}
-	await sleep(150);
-
-	const liveMulti = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': multiSessionId } });
-	const telMulti = liveMulti.json.session.telemetry;
-	assert.ok(telMulti, '多步轮次进行中应产出 telemetry');
-	// 真实已过 ≈ 900ms。旧实现会把 turnStartTs 重置到第 2 步开始，只剩 ≈ 400ms。
-	assert.ok(telMulti.totalMs >= 750, `多步轮次 totalMs 必须覆盖整轮而非最后一步（step/start 不得重置 turnStartTs），实际 ${telMulti.totalMs}ms`);
-	assert.equal(telMulti.streaming, true, '多步轮次进行中应保持 streaming=true');
-	// 流式速度分子必须用 step 级 token：当前步仅 100 字符 ≈ 36 tok，除以 ≈ 250ms ≈ 142 tok/s。
-	// 旧实现用整轮累计 871 tok 作分子，会得到数千 tok/s。
-	assert.ok(telMulti.streamTokPerSec > 0, '多步轮次进行中应算出流式速度');
-	// 关键回归：分子必须是 step 级 token（当前步 100 字符 ≈ 36 tok），
-	// 旧实现复用整轮累计值会把速度抬到数千 tok/s。
-	assert.ok(telMulti.streamTokPerSec < 1000, `流式速度分子必须与 step 级时长同源，不得复用整轮累计 token，实际 ${telMulti.streamTokPerSec} tok/s`);
-	// 注：此处不断言 e2eTokPerSec 的绝对值——mock 的 sessionPersistence.open 对任意 id
-	// 都返回同一份固定 usage 样本，会污染端到端速度的分母口径。
-	// Bug ① 的回归由上面的 totalMs 断言覆盖（e2e = output / totalMs，分母对了结果就对）。
-	assert.ok(Number.isFinite(telMulti.e2eTokPerSec), '端到端速度应为有限数值');
-}
-
 // P2-10: 所有 4 个路由均接入 connection.requestRejection 安全围栏
 rejectReason = 'unauthorized origin';
 for (const ep of ['/netease-red/stats', '/netease-red/live', '/netease-red/update-check']) {
@@ -579,6 +588,12 @@ assert.ok(clientCode.includes('prefers-reduced-motion'), 'P2-15: 应支持 prefe
 assert.ok(clientCode.includes('ncm-vinyl-spin'), '应包含黑胶旋转动效');
 assert.ok(clientCode.includes('ncm-playhead-dot'), '应包含播放器进度圆点样式');
 assert.ok(clientCode.includes('data-ncm-hide-st-strip'), '应包含收纳 Token Saver 原生胶囊的 CSS 规则');
+assert.ok(clientCode.includes('data-ncm-hide-official-ctx'), '应包含隐藏官方重复上下文环的 CSS 规则');
+assert.ok(clientCode.includes('data-ncm-ws-icon="open"') && clientCode.includes('data-ncm-ws-icon="closed"'), '应包含工作区展开/折叠黑胶唱片图标 CSS 规则');
+assert.ok(clientCode.includes('--ncm-composer-bezel') && clientCode.includes('#FAFAFB'), '应包含反重力同款灰底与外框渲染样式');
+assert.ok(clientCode.includes('data-ncm-play-btn="play"') && clientCode.includes('data-ncm-play-btn="stop"'), '应包含播放/暂停发送键样式');
+assert.ok(clientCode.includes('ncm-bar-wave') && clientCode.includes('data-ncm-streaming="1"'), '应包含流式音浪流光与黑胶加速规则');
+assert.ok(clientCode.includes('data-ncm-hero-vinyl="1"') && clientCode.includes('data-ncm-now-playing="1"') && clientCode.includes('data-ncm-track-hdr="1"'), '应包含空会话黑胶、正在播放呼吸条与代码块音轨栏样式');
 assert.ok(!clientCode.includes('contextWindowLimit'), '已移除手动上下文基准设置');
 
 // P2-13: README 同步检查
@@ -727,6 +742,7 @@ assert.ok(!/[\u4e00-\u9fa5]/.test(dockWaitingEn), 'P2-14: 英文环境底栏胶�
 	const hiddenDock = slots2.get('conversation.composer.dock').comp({ sessionId: 'sess-live-1', t: (k) => k });
 	assert.equal(hiddenDock, null, 'capsuleEnabled=false 时本插件胶囊应隐藏');
 	assert.equal(rootAttrs2.has('data-ncm-hide-st-strip'), false, 'P0-4: 隐藏本插件胶囊时必须释放 data-ncm-hide-st-strip，恢复 save-token 原生胶囊');
+	assert.equal(rootAttrs2.has('data-ncm-hide-official-ctx'), false, '隐藏本插件胶囊时必须同步释放 data-ncm-hide-official-ctx，恢复官方上下文占用环');
 }
 
 // 清理校验：src/client/stats-ui.js 注释中也不再残留 ContextRingSvg
@@ -890,6 +906,131 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 }
 
 // =========================================================================
+// =========================================================================
+// DOM 增强器验收：1) 官方 ○ 61% 上下文环精准标记隐藏  2) 工作区文件夹展开=open/折叠=closed 黑胶图标
+// =========================================================================
+{
+	let loadedDomMod = null;
+	const rootAttrsDom = new Map();
+	const mkEl = (attrs = {}, extra = {}) => {
+		const map = new Map(Object.entries(attrs));
+		return {
+			...extra,
+			getAttribute: (k) => (map.has(k) ? map.get(k) : null),
+			setAttribute: (k, v) => map.set(k, String(v)),
+			removeAttribute: (k) => map.delete(k),
+			_attrs: map
+		};
+	};
+
+	const officialCtxBtn = mkEl({ 'aria-label': '上下文已用 61%' }, {
+		className: 'ContextMeter_btn',
+		textContent: '61%',
+		closest: () => null,
+		querySelector: (sel) => (sel === 'svg circle' ? {} : null)
+	});
+	const officialUsageBtn = mkEl({}, {
+		className: 'StatsPills_usage',
+		textContent: '177M tok · 缓存命中 99%',
+		closest: () => null,
+		querySelector: () => null
+	});
+	const officialActivityBtn = mkEl({}, {
+		className: 'StatsPills_activity',
+		textContent: '23 轮 598 步 · 300 tok/s',
+		closest: () => null,
+		querySelector: () => null
+	});
+	const ourPillBtn = mkEl({}, {
+		className: 'ncm-capsule-pill',
+		textContent: '61%',
+		closest: () => ({}),
+		querySelector: () => ({})
+	});
+	const openIconWrap = mkEl();
+	const closedIconWrap = mkEl();
+	const openWsRow = mkEl({ 'data-row-key': 'workspace:dsh-plug-in', 'aria-expanded': 'true' }, {
+		querySelector: (sel) => (sel.includes('_folder') ? openIconWrap : null),
+		nextElementSibling: null
+	});
+	const closedWsRow = mkEl({ 'data-row-key': 'workspace:fpga_prj', 'aria-expanded': 'false' }, {
+		querySelector: (sel) => (sel.includes('_folder') ? closedIconWrap : null),
+		nextElementSibling: null
+	});
+
+	const sbDom = {
+		...sandbox,
+		window: { __ModuleLoader__: { load: (entry) => { loadedDomMod = entry; } }, addEventListener: () => {}, removeEventListener: () => {} },
+		document: {
+			...sandbox.document,
+			documentElement: {
+				setAttribute: (k, v) => rootAttrsDom.set(k, v),
+				removeAttribute: (k) => rootAttrsDom.delete(k)
+			},
+			querySelectorAll: (sel) => {
+				if (sel.includes('[data-composer-seat]')) return [officialCtxBtn, officialUsageBtn, officialActivityBtn, ourPillBtn];
+				if (sel.includes('workspace:')) return [openWsRow, closedWsRow];
+				return [];
+			}
+		}
+	};
+	vm.runInNewContext(clientCode, sbDom);
+	const exportsDom = loadedDomMod.factory(() => reactMock);
+	const ctxDom = {
+		theme: { overrideTokens: () => () => {} },
+		locale: { register: () => () => {}, bind: () => (k) => k },
+		slots: { inject: () => {}, register: () => () => {} },
+		inject: (_deps, cb) => cb(ctxDom),
+		effect: (fn) => fn()
+	};
+	exportsDom.apply(ctxDom);
+
+	assert.equal(rootAttrsDom.get('data-ncm-hide-official-ctx'), '1', '胶囊启用时应开启隐藏官方上下文环标记');
+	assert.equal(officialCtxBtn.getAttribute('data-ncm-official-ctx'), '1', '官方 61% 上下文圆环按钮应被精准标记隐藏');
+	assert.equal(officialUsageBtn.getAttribute('data-ncm-official-ctx'), '1', '官方 Token 用量胶囊应被精准标记隐藏');
+	assert.equal(officialActivityBtn.getAttribute('data-ncm-official-ctx'), '1', '官方轮次步数胶囊应被精准标记隐藏');
+	assert.equal(ourPillBtn.getAttribute('data-ncm-official-ctx'), null, '本插件自己的胶囊按钮不得被误标隐藏');
+	assert.equal(openIconWrap.getAttribute('data-ncm-ws-icon'), 'open', '展开的工作区文件夹应切换为完整黑胶唱片（open）');
+	assert.equal(closedIconWrap.getAttribute('data-ncm-ws-icon'), 'closed', '折叠的工作区文件夹应切换为半露唱片袋黑胶（closed）');
+
+	// 性能回归校验：400ms 最小扫描间隔 + 过滤纯文本流式变动，避免 60fps 全树重扫
+	let moCb = null;
+	let qsaCalls = 0;
+	let scheduledTimers = 0;
+	const sbPerf = {
+		...sbDom,
+		MutationObserver: class {
+			constructor(cb) { moCb = cb; }
+			observe() {}
+			disconnect() {}
+		},
+		setTimeout: (fn, ms) => { scheduledTimers += 1; return scheduledTimers; },
+		clearTimeout: () => {},
+		document: {
+			...sbDom.document,
+			querySelectorAll: () => { qsaCalls += 1; return []; }
+		}
+	};
+	let loadedPerfMod = null;
+	sbPerf.window = { __ModuleLoader__: { load: (entry) => { loadedPerfMod = entry; } }, addEventListener: () => {}, removeEventListener: () => {} };
+	vm.runInNewContext(clientCode, sbPerf);
+	const exportsPerf = loadedPerfMod.factory(() => reactMock);
+	exportsPerf.apply(ctxDom);
+	const initCalls = qsaCalls;
+	// 模拟 20 次纯文本流式变动（nodeType=3）：应完全忽略，零定时、零扫描
+	for (let i = 0; i < 20; i++) {
+		moCb([{ type: 'childList', addedNodes: [{ nodeType: 3 }] }]);
+	}
+	assert.equal(qsaCalls, initCalls, '纯文本节点变动不得触发 DOM 全树扫描');
+	assert.equal(scheduledTimers, 0, '纯文本节点变动不得排期节流定时器');
+	// 模拟 20 次高频元素节点变动（nodeType=1）：400ms 内最多只合并排期 1 次，不得立即重复扫描
+	for (let i = 0; i < 20; i++) {
+		moCb([{ type: 'childList', addedNodes: [{ nodeType: 1 }] }]);
+	}
+	assert.equal(qsaCalls, initCalls, '400ms 节流窗口内高频元素变动不得同步触发全树扫描');
+	assert.equal(scheduledTimers, 1, '400ms 节流窗口内 20 次元素变动应合并为 1 次 trailing 定时器');
+}
+
 // 自动在子进程中以 TZ=America/New_York 复测 DST，确保 UTC 环境下 npm test 同样覆盖夏令时
 // =========================================================================
 if (process.env.NCM_DST_CHILD !== '1') {

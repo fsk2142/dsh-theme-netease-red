@@ -100,7 +100,7 @@ var NCM_THEME_TOKENS = {
 
 	'--dsw-specific-bubble': dual('#FDF2F2', '#2A2024'),
 	'--dsw-specific-bubble-highlight': dual('#FCE1E1', '#3B2328'),
-	'--dsw-specific-input-major': dual('#FFFFFF', '#222228'),
+	'--dsw-specific-input-major': dual('#FAFAFB', '#222228'),
 	'--dsw-specific-selector': dual('#F4F4F6', '#2B2B33'),
 
 	'--dsw-specific-menu': dual('#FFFFFF', '#24242B'),
@@ -121,6 +121,18 @@ var NCM_GLOBAL_CSS = [
 	'  --ncm-red-hover: #D73535;',
 	'  --ncm-red-soft: rgba(236, 65, 65, 0.12);',
 	'  --ncm-red-ring: rgba(236, 65, 65, 0.22);',
+	'  --ncm-composer-bg: #FAFAFB;',
+	'  --ncm-composer-border: #DDDDE0;',
+	'  --ncm-composer-bezel: #EFEFF2;',
+	'  --ncm-composer-bezel-edge: rgba(0, 0, 0, 0.045);',
+	'  --ncm-composer-highlight: #FFFFFF;',
+	'}',
+	'[data-theme="dark"], .dark, [data-color-scheme="dark"] {',
+	'  --ncm-composer-bg: #222228;',
+	'  --ncm-composer-border: #3A3A44;',
+	'  --ncm-composer-bezel: rgba(255, 255, 255, 0.055);',
+	'  --ncm-composer-bezel-edge: rgba(0, 0, 0, 0.36);',
+	'  --ncm-composer-highlight: rgba(255, 255, 255, 0.06);',
 	'}',
 	'::selection { background: rgba(236, 65, 65, 0.22); }',
 
@@ -150,13 +162,19 @@ var NCM_GLOBAL_CSS = [
 	'  box-shadow: inset 3px 0 0 var(--ncm-red);',
 	'}',
 
-	'[data-composer-card] {',
+	// 反重力同款灰底 (#FAFAFB) + 5px 柔和外框渲染（自动适配浅/暗双模式）
+	'[data-composer-card]:not(' + ncmCssClass('cardWorkspaceTrigger') + ') {',
 	'  letter-spacing: normal;',
-	'  transition: box-shadow 0.18s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.18s ease;',
+	'  background-color: var(--ncm-composer-bg) !important;',
+	'  border: 1px solid var(--ncm-composer-border) !important;',
+	'  border-radius: 16px;',
+	'  box-shadow: 0 0 0 5px var(--ncm-composer-bezel), 0 0 0 6px var(--ncm-composer-bezel-edge), inset 0 1px 0 var(--ncm-composer-highlight), 0 3px 12px rgba(0, 0, 0, 0.04) !important;',
+	'  transition: box-shadow 0.18s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.18s ease, background-color 0.18s ease;',
 	'}',
-	'[data-composer-card] ' + ncmCssClass('input') + ' { min-height: 52px; }',
+	'[data-composer-card] ' + ncmCssClass('input') + ' { min-height: 52px; background-color: transparent !important; }',
 	'[data-composer-card]:not(' + ncmCssClass('cardWorkspaceTrigger') + '):focus-within {',
-	'  box-shadow: 0 0 0 1px rgba(236, 65, 65, 0.55), 0 4px 20px rgba(236, 65, 65, 0.12), 0 0 0 3px var(--ncm-red-ring);',
+	'  border-color: rgba(236, 65, 65, 0.55) !important;',
+	'  box-shadow: 0 0 0 5px rgba(236, 65, 65, 0.12), 0 0 0 6px rgba(236, 65, 65, 0.22), inset 0 1px 0 var(--ncm-composer-highlight), 0 6px 20px rgba(236, 65, 65, 0.12) !important;',
 	'}',
 
 	'[data-chat-running], ' + ncmCssClass('running') + ' {',
@@ -173,13 +191,83 @@ var NCM_GLOBAL_CSS = [
 	'.ncm-eq-bar { transform-origin: bottom center; animation: ncm-eq-bounce 1.1s ease-in-out infinite; }',
 	'.ncm-eq-bar-2 { animation-delay: 0.2s; }',
 	'.ncm-eq-bar-3 { animation-delay: 0.42s; }',
-	'@media (prefers-reduced-motion: reduce) { .ncm-vinyl-spin, .ncm-eq-bar, .ncm-capsule-popover { animation: none; } }',
+	// 流式音浪顶条流光 + 黑胶加速 + 侧栏正在播放呼吸光
+	'@keyframes ncm-bar-wave { 0% { background-position: 0% 50%; } 100% { background-position: 200% 50%; } }',
+	'@keyframes ncm-playing-pulse { 0%, 100% { box-shadow: inset 3px 0 0 rgba(236, 65, 65, 0.45); } 50% { box-shadow: inset 3px 0 0 #EC4141; } }',
+	'html[data-ncm-streaming="1"] .ncm-top-accent-bar {',
+	'  background: linear-gradient(90deg, #C20C0C 0%, #EC4141 35%, #FFD1D1 50%, #EC4141 65%, #C20C0C 100%);',
+	'  background-size: 200% 100%;',
+	'  animation: ncm-bar-wave 1.8s linear infinite;',
+	'}',
+	'html[data-ncm-streaming="1"] .ncm-vinyl-spin { animation-duration: 2.4s; }',
+
+	// 1) 发送/停止按钮 -> 播放器播放 ▶ / 暂停 ❚❚ 键（零伪元素）
+	'[data-ncm-play-btn="play"], [data-ncm-play-btn="stop"] {',
+	'  background-repeat: no-repeat !important;',
+	'  background-position: center !important;',
+	'  background-size: 16px 16px !important;',
+	'}',
+	'[data-ncm-play-btn="play"] { background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Cpolygon%20points%3D%228%2C5.5%2019.5%2C12%208%2C18.5%22%20fill%3D%22%23FFFFFF%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%221.2%22%20stroke-linejoin%3D%22round%22%2F%3E%3C%2Fsvg%3E") !important; }',
+	'[data-ncm-play-btn="stop"] { background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Crect%20x%3D%226.5%22%20y%3D%226%22%20width%3D%223.8%22%20height%3D%2212%22%20rx%3D%221.2%22%20fill%3D%22%23FFFFFF%22%2F%3E%3Crect%20x%3D%2213.7%22%20y%3D%226%22%20width%3D%223.8%22%20height%3D%2212%22%20rx%3D%221.2%22%20fill%3D%22%23FFFFFF%22%2F%3E%3C%2Fsvg%3E") !important; }',
+	'[data-ncm-play-btn="play"] svg, [data-ncm-play-btn="stop"] svg { opacity: 0 !important; }',
+
+	// 2) 思考链折叠块「编曲中」红线左饰
+	'[data-ncm-thinking-hdr="1"] {',
+	'  border-left: 2px solid rgba(236, 65, 65, 0.52) !important;',
+	'  padding-left: 8px !important;',
+	'}',
+
+	// 3) 空会话欢迎页居中黑胶唱机徽章（发送首条消息离开 hero 后自动消失）
+	'[data-ncm-hero-vinyl="1"] {',
+	'  background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Ccircle%20cx%3D%2228%22%20cy%3D%2234%22%20r%3D%2222%22%20fill%3D%22rgba(29%2C29%2C34%2C0.08)%22%20stroke%3D%22rgba(236%2C65%2C65%2C0.45)%22%20stroke-width%3D%221.6%22%2F%3E%3Ccircle%20cx%3D%2228%22%20cy%3D%2234%22%20r%3D%2215.5%22%20fill%3D%22none%22%20stroke%3D%22rgba(236%2C65%2C65%2C0.22)%22%20stroke-width%3D%221%22%20stroke-dasharray%3D%226%204%22%2F%3E%3Ccircle%20cx%3D%2228%22%20cy%3D%2234%22%20r%3D%228.5%22%20fill%3D%22rgba(236%2C65%2C65%2C0.82)%22%2F%3E%3Ccircle%20cx%3D%2228%22%20cy%3D%2234%22%20r%3D%222.6%22%20fill%3D%22%23FFFFFF%22%2F%3E%3Cpath%20d%3D%22M50%2014%20L50%2028%20L41%2039%22%20fill%3D%22none%22%20stroke%3D%22rgba(236%2C65%2C65%2C0.68)%22%20stroke-width%3D%222.2%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%2F%3E%3Ccircle%20cx%3D%2250%22%20cy%3D%2214%22%20r%3D%223.2%22%20fill%3D%22%23EC4141%22%2F%3E%3C%2Fsvg%3E") !important;',
+	'  background-repeat: no-repeat !important;',
+	'  background-position: center 8px !important;',
+	'  background-size: 52px 52px !important;',
+	'  padding-top: 66px !important;',
+	'}',
+
+	// 4) 侧栏正在运行会话「正在播放」呼吸红条 + 迷你音阶
+	'[data-ncm-now-playing="1"] {',
+	'  animation: ncm-playing-pulse 1.6s ease-in-out infinite;',
+	'  background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2016%2016%22%3E%3Crect%20x%3D%222%22%20y%3D%227%22%20width%3D%222.6%22%20height%3D%227%22%20rx%3D%221.2%22%20fill%3D%22%23EC4141%22%2F%3E%3Crect%20x%3D%226.7%22%20y%3D%223%22%20width%3D%222.6%22%20height%3D%2211%22%20rx%3D%221.2%22%20fill%3D%22%23EC4141%22%2F%3E%3Crect%20x%3D%2211.4%22%20y%3D%225.5%22%20width%3D%222.6%22%20height%3D%228.5%22%20rx%3D%221.2%22%20fill%3D%22%23EC4141%22%2F%3E%3C%2Fsvg%3E") !important;',
+	'  background-repeat: no-repeat !important;',
+	'  background-position: calc(100% - 8px) center !important;',
+	'  background-size: 13px 13px !important;',
+	'}',
+
+	// 5) 代码块标题栏音轨红线与唱片指示灯
+	'[data-ncm-track-hdr="1"] {',
+	'  border-top: 2px solid rgba(236, 65, 65, 0.42) !important;',
+	'  background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2012%2012%22%3E%3Ccircle%20cx%3D%226%22%20cy%3D%226%22%20r%3D%224.5%22%20fill%3D%22%231D1D22%22%20stroke%3D%22%23EC4141%22%20stroke-width%3D%221.2%22%2F%3E%3Ccircle%20cx%3D%226%22%20cy%3D%226%22%20r%3D%221.7%22%20fill%3D%22%23EC4141%22%2F%3E%3C%2Fsvg%3E") !important;',
+	'  background-repeat: no-repeat !important;',
+	'  background-position: 10px center !important;',
+	'  background-size: 11px 11px !important;',
+	'  padding-left: 26px !important;',
+	'}',
+
+	'@media (prefers-reduced-motion: reduce) { .ncm-vinyl-spin, .ncm-eq-bar, .ncm-capsule-popover, .ncm-top-accent-bar, [data-ncm-now-playing="1"] { animation: none !important; } }',
 
 	'.ncm-playhead-bar { position: relative; overflow: visible; }',
 	'.ncm-playhead-dot { position: absolute; top: 50%; right: -4px; width: 9px; height: 9px; border-radius: 50%; background: #FFFFFF; border: 2px solid #EC4141; transform: translateY(-50%); box-shadow: 0 0 6px rgba(236, 65, 65, 0.55); }',
 
 	// 收纳 dsh-plugin-save-token 原生底栏胶囊
 	'html[data-ncm-hide-st-strip="1"] .st-strip { display: none; }',
+
+	// 本插件胶囊开启时自动隐藏官方重复的上下文占用环（关闭胶囊时立即恢复）
+	'html[data-ncm-hide-official-ctx="1"] [data-ncm-official-ctx="1"],',
+	'html[data-ncm-hide-official-ctx="1"] [data-composer-seat] button[aria-label*="上下文"],',
+	'html[data-ncm-hide-official-ctx="1"] [data-composer-seat] button[aria-label*="context" i] { display: none !important; }',
+
+	// 工作区文件夹黑胶唱片图标（展开=完整黑胶，折叠=半露在唱片袋里的黑胶；零伪元素占用）
+	'[data-ncm-ws-icon="open"], [data-ncm-ws-icon="closed"] {',
+	'  background-repeat: no-repeat !important;',
+	'  background-position: center !important;',
+	'  background-size: 16px 16px !important;',
+	'  transition: background-image 0.15s ease;',
+	'}',
+	'[data-ncm-ws-icon="open"] { background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%2210.5%22%20fill%3D%22%231D1D22%22%20stroke%3D%22%23EC4141%22%20stroke-width%3D%221.4%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%227.4%22%20fill%3D%22none%22%20stroke%3D%22rgba(255%2C255%2C255%2C0.24)%22%20stroke-width%3D%220.9%22%20stroke-dasharray%3D%225%203.5%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%224.5%22%20fill%3D%22%23EC4141%22%2F%3E%3Ccircle%20cx%3D%2212%22%20cy%3D%2212%22%20r%3D%221.5%22%20fill%3D%22%23FFFFFF%22%2F%3E%3C%2Fsvg%3E") !important; }',
+	'[data-ncm-ws-icon="closed"] { background-image: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2024%2024%22%3E%3Ccircle%20cx%3D%2215.2%22%20cy%3D%2212%22%20r%3D%227.3%22%20fill%3D%22%231D1D22%22%20stroke%3D%22%23EC4141%22%20stroke-width%3D%221.2%22%2F%3E%3Ccircle%20cx%3D%2215.2%22%20cy%3D%2212%22%20r%3D%224.8%22%20fill%3D%22none%22%20stroke%3D%22rgba(255%2C255%2C255%2C0.22)%22%20stroke-width%3D%220.8%22%2F%3E%3Ccircle%20cx%3D%2215.2%22%20cy%3D%2212%22%20r%3D%222.7%22%20fill%3D%22%23EC4141%22%2F%3E%3Ccircle%20cx%3D%2215.2%22%20cy%3D%2212%22%20r%3D%220.9%22%20fill%3D%22%23FFFFFF%22%2F%3E%3Crect%20x%3D%221.6%22%20y%3D%223.6%22%20width%3D%2213.2%22%20height%3D%2216.8%22%20rx%3D%222%22%20fill%3D%22%232A2A32%22%20stroke%3D%22%23EC4141%22%20stroke-width%3D%221.2%22%2F%3E%3Crect%20x%3D%223.8%22%20y%3D%226.2%22%20width%3D%228.6%22%20height%3D%223.2%22%20rx%3D%220.8%22%20fill%3D%22%23EC4141%22%2F%3E%3Crect%20x%3D%223.8%22%20y%3D%2211.2%22%20width%3D%226.2%22%20height%3D%221.5%22%20rx%3D%220.7%22%20fill%3D%22rgba(255%2C255%2C255%2C0.55)%22%2F%3E%3Crect%20x%3D%223.8%22%20y%3D%2214.2%22%20width%3D%224.4%22%20height%3D%221.5%22%20rx%3D%220.7%22%20fill%3D%22rgba(255%2C255%2C255%2C0.32)%22%2F%3E%3C%2Fsvg%3E") !important; }',
+	'[data-ncm-ws-icon="open"] svg, [data-ncm-ws-icon="closed"] svg { opacity: 0 !important; }',
 
 	'.ncm-dock-wrap {',
 	'  position: relative;',

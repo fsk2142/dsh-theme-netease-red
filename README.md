@@ -30,7 +30,7 @@
 https://github.com/fsk2142/dsh-theme-netease-red/releases/latest/download/dsh-theme-netease-red.tgz
 ```
 
-也可直接选择本地打包好的 `dsh-theme-netease-red-0.1.9.tgz` 安装，重启 DSH Desktop 生效。
+也可直接选择本地打包好的 `dsh-theme-netease-red-0.1.10.tgz` 安装，重启 DSH Desktop 生效。
 
 ### 方式二：DSH Web（CLI / 浏览器模式）
 ```powershell
