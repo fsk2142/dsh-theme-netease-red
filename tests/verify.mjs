@@ -21,7 +21,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.13', 'package.json version 应为 0.1.13');
+assert.equal(pkg.version, '0.1.15', 'package.json version 应为 0.1.14');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
@@ -644,7 +644,7 @@ rejectReason = null;
 // 诊断日志端点校验：返回版本、缓存大小与有界日志数组，不含敏感内容
 const diagRes = await invokeReq('/netease-red/diag');
 assert.equal(diagRes.status, 200, '/netease-red/diag 应返回 200');
-assert.equal(diagRes.json.version, '0.1.13');
+assert.equal(diagRes.json.version, '0.1.15');
 assert.ok(Array.isArray(diagRes.json.logs) && diagRes.json.logs.length > 0, '/netease-red/diag 应记录启动与聚合诊断日志');
 assert.ok(diagRes.json.caches && typeof diagRes.json.caches.liveStreamMapSize === 'number');
 
@@ -681,7 +681,48 @@ assert.ok(diagRes.json.caches && typeof diagRes.json.caches.liveStreamMapSize ==
 const hugeCfg = await invokeReq('/netease-red/config', { method: 'POST', bodyStr: 'x'.repeat(70000) });
 assert.equal(hugeCfg.status, 413, 'P2-17: /netease-red/config 超过 64KB 应返回 413');
 
+// v0.1.15 路由级断言（卸载前执行）
+{
+	// 1) /netease-red/stats 返回 hourly (24 小时桶 + peakHour + nightSharePct)
+	const v15StatsRes = await invokeReq('/netease-red/stats');
+	assert.equal(v15StatsRes.status, 200);
+	const v15Stats = v15StatsRes.json;
+	assert.ok(v15Stats.hourly && Array.isArray(v15Stats.hourly.tokens) && v15Stats.hourly.tokens.length === 24, 'v0.1.15: /stats 必须返回 24 小时 tokens 分布');
+	assert.ok(Array.isArray(v15Stats.hourly.requests) && v15Stats.hourly.requests.length === 24, 'v0.1.15: /stats 必须返回 24 小时 requests 分布');
+	assert.ok(typeof v15Stats.hourly.peakHour === 'number' && v15Stats.hourly.peakHour >= 0 && v15Stats.hourly.peakHour < 24, 'v0.1.15: peakHour 必须在 0~23 之间');
+	assert.ok(typeof v15Stats.hourly.nightSharePct === 'number', 'v0.1.15: 必须返回 nightSharePct');
+
+	// 2) /netease-red/config 支持 appearance (light/dark/auto) 与 soundEnabled (默认 false)
+	assert.equal(v15Stats.config.soundEnabled, false, 'v0.1.15: 完成提示音默认必须关闭');
+	assert.equal(v15Stats.config.appearance, 'light', 'v0.1.15: 外观主题默认必须为经典红白 light');
+	const cfgSetRes = await invokeReq('/netease-red/config', {
+		method: 'POST',
+		bodyStr: JSON.stringify({ appearance: 'dark', soundEnabled: true })
+	});
+	assert.equal(cfgSetRes.status, 200);
+	assert.equal(cfgSetRes.json.config.appearance, 'dark', 'v0.1.15: appearance 应持久化为 dark');
+	assert.equal(cfgSetRes.json.config.soundEnabled, true, 'v0.1.15: soundEnabled 应持久化为 true');
+	// 非法 appearance 值应被忽略
+	const cfgBadRes = await invokeReq('/netease-red/config', {
+		method: 'POST',
+		bodyStr: JSON.stringify({ appearance: 'neon-invalid' })
+	});
+	assert.equal(cfgBadRes.json.config.appearance, 'dark', 'v0.1.15: 非法 appearance 不得覆盖原值');
+	// 恢复默认配置
+	await invokeReq('/netease-red/config', {
+		method: 'POST',
+		bodyStr: JSON.stringify({ appearance: 'light', soundEnabled: false })
+	});
+
+	// 3) /netease-red/live 返回 activeSessionIds 数组
+	const liveCheck = await invokeReq('/netease-red/live', { url: '/netease-red/live?sessionId=s-real-a' });
+	assert.equal(liveCheck.status, 200);
+	assert.ok(Array.isArray(liveCheck.json.activeSessionIds), 'v0.1.15: /live 必须返回 activeSessionIds 数组');
+}
+
 for (const d of hostDisposers) d();
+// 防御性校验：webServer 缺失时优雅降级不抛异常
+hostMod.apply({ inject: (_deps, cb) => cb({ webServer: null, logger: { warn: () => {} } }) });
 
 // =========================================================================
 // 客户端产物静态与运行时断言：P0-2 / P0-4 / P2-11 / P2-12 / P2-13 / P2-14 / P2-15 / P2-16
@@ -708,21 +749,23 @@ assert.ok(clientCode.includes('ncm-tool-pulse') && clientCode.includes('ncm-hear
 const hostSrcCheck = readFileSync(join(root, 'src/index.js'), 'utf8');
 assert.ok(!hostSrcCheck.includes('if (isStreaming && live)'), '已彻底清理 collectSessionSamples 中的流式死代码分支');
 assert.ok(clientCode.includes('云村律动术语对照') && clientCode.includes('openPluginSettingsPage') && clientCode.includes('加权律动') && clientCode.includes('总音符'), '律动统计应包含 ? 术语对照卡、⚙ 插件设置跳转与完整音乐词条');
-assert.ok(clientCode.includes('正在编曲中 ♪') && clientCode.includes('启用乐队') && clientCode.includes('每日律动日历') && clientCode.includes('按曲目统计'), '应包含正在编曲中、曲目/音质/启用乐队与听歌风律动统计文案');
+assert.ok(clientCode.includes('正在演奏中 ♪') && clientCode.includes('启用乐队') && clientCode.includes('每日律动日历') && clientCode.includes('按曲目统计'), '应包含正在编曲中、曲目/音质/启用乐队与听歌风律动统计文案');
 assert.ok(clientCode.includes('/netease-red/diag') && clientCode.includes('导出日志'), '客户端应包含一键导出诊断日志按钮');
+assert.ok(!clientCode.includes('background-size: 200% 3px'), '已移除对话框上沿多余的 3px 红色条形背景');
+assert.ok(clientCode.includes('height: 26px') && clientCode.includes('width: 5px'), '42 根律动频谱条应加宽加高至 5px × 26px');
 assert.ok(clientCode.includes('ncm-eq-dock') && clientCode.includes('ncm-spectrum-bar') && clientCode.includes('barCount = 42') && clientCode.includes('data-ncm-now-playing="1"') && clientCode.includes('data-ncm-track-hdr="1"'), '应包含跳动条形频谱光条、正在播放呼吸条与代码块音轨栏样式');
 assert.ok(!clientCode.includes('contextWindowLimit'), '已移除手动上下文基准设置');
 
 // P2-13: README 同步检查
 assert.ok(!readme.includes('右下角迷你遥测胶囊'), 'P2-13: README 不应再写过时的「右下角迷你遥测胶囊」');
 assert.ok(!readme.includes('调整上下文基准'), 'P2-13: README 不应再写已删除的「调整上下文基准」');
-assert.ok(readme.includes('TTFT') && readme.includes('Token Saver') && readme.includes('黑胶') && readme.includes('音浪律动') && readme.includes('律动统计') && readme.includes('正在编曲中'), 'README 应完整同步 v0.1.11 新增音乐视觉与律动统计功能');
+assert.ok(readme.includes('TTFT') && readme.includes('Token Saver') && readme.includes('黑胶') && readme.includes('音浪律动') && readme.includes('律动统计') && readme.includes('正在演奏中'), 'README 应完整同步 v0.1.11 新增音乐视觉与律动统计功能');
 assert.ok(readme.includes('半年 | 一年') && !readme.includes('90天 | 全部'), 'README 时间窗文案应为「半年 | 一年」');
 assert.ok(!clientCode.includes('9999'), '客户端时间窗上限应与 182 天口径一致，不再使用 9999');
 
 // =========================================================================
 // P2-18: README 中出现的本地脚本引用必须真实存在，且已废弃脚本不得再被提及
-// （历史上曾三次出现「删了脚本但 README 仍教用户执行」的断链，这条断言用于永久防回归）
+// （历史上已四次出现「删了脚本但 README 仍教用户执行」的断链，本断言用于永久防回归）
 // =========================================================================
 {
 	// 1) README 里任何 .ps1 / .bat / .cmd 文件名，若指向包内本地文件则必须存在
@@ -737,7 +780,7 @@ assert.ok(!clientCode.includes('9999'), '客户端时间窗上限应与 182 天�
 	for (const gone of ['install-win11.ps1', 'push-to-github.ps1', '一键推送到GitHub.bat']) {
 		assert.ok(!readme.includes(gone), `P2-18: ${gone} 已永久移除，README 不得再提及`);
 	}
-	// 3) 这三种已移除的脚本也不得回到 package.json 的 files 字段（否则 npm pack 会静默漏文件）
+	// 3) 这三种已移除的脚本也不得回到 package.json 的 files 字段
 	const filesField = Array.isArray(pkg.files) ? pkg.files : [];
 	for (const gone of ['install-win11.ps1', 'push-to-github.ps1', '一键推送到GitHub.bat']) {
 		assert.ok(!filesField.includes(gone), `P2-18: package.json files 不得再包含已移除的 ${gone}`);
@@ -851,7 +894,7 @@ assert.equal(registeredSlots.get('plugins.bundle.config').meta.key, 'dsh-theme-n
 const iconTree = JSON.stringify(registeredSlots.get('sidebar.panellist').comp({ size: 16, active: true }));
 assert.ok(iconTree.includes('"type":"svg"'), '侧栏律动统计图标应渲染黑胶 SVG');
 const bundleCfgTree = JSON.stringify(registeredSlots.get('plugins.bundle.config').comp({ t: (k) => zhDict[k] || k }));
-assert.ok(bundleCfgTree.includes('启用律动统计') && bundleCfgTree.includes('导出日志'), '插件详情页配置卡应包含开关与导出日志按钮');
+assert.ok(bundleCfgTree.includes('启用律动统计') && bundleCfgTree.includes('导出日志') && bundleCfgTree.includes('版本检测与快捷更新') && bundleCfgTree.includes('复制桌面更新链接'), '插件详情页配置卡应包含开关、快捷更新与导出日志');
 const settingsTree = JSON.stringify(registeredSlots.get('main').comp({ t: (k) => zhDict[k] || k }));
 assert.ok(settingsTree.includes('DeepSeek-V4.1-Flash'), '横向模型条应渲染 DeepSeek-V4.1-Flash');
 assert.ok(settingsTree.includes('"type":"svg"'), '26 周贡献网格 SVG 应成功渲染');
@@ -1164,7 +1207,7 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 	assert.equal(ourPillBtn.getAttribute('data-ncm-official-ctx'), null, '本插件自己的胶囊按钮不得被误标隐藏');
 	assert.equal(openIconWrap.getAttribute('data-ncm-ws-icon'), 'open', '展开的工作区文件夹应切换为完整黑胶唱片（open）');
 	assert.equal(closedIconWrap.getAttribute('data-ncm-ws-icon'), 'closed', '折叠的工作区文件夹应切换为半露唱片袋黑胶（closed）');
-	assert.equal(deepTextNode.nodeValue, '正在编曲中 ♪，用时 1 秒 …', '「深度求索中」应自动替换为「正在编曲中 ♪」并保留计时后缀');
+	assert.equal(deepTextNode.nodeValue, '正在演奏中 ♪，用时 1 秒 …', '「深度求索中」应自动替换为「正在演奏中 ♪」并保留计时后缀');
 
 	// 性能回归校验：400ms 最小扫描间隔 + 过滤纯文本流式变动，避免 60fps 全树重扫
 	let moCb = null;
@@ -1200,15 +1243,37 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 	const liveTickerNode = { nodeType: 3, nodeValue: '深度求索中，用时 2 秒 …' };
 	const menuNode = { nodeType: 3, nodeValue: '启用智能体团队协作' };
 	moCb([{ type: 'characterData', target: liveTickerNode }, { type: 'characterData', target: menuNode }]);
-	assert.equal(liveTickerNode.nodeValue, '正在编曲中 ♪，用时 2 秒 …', 'characterData 必须零延迟同步替换防闪烁');
+	assert.equal(liveTickerNode.nodeValue, '正在演奏中 ♪，用时 2 秒 …', 'characterData 必须零延迟同步替换防闪烁');
 	assert.equal(menuNode.nodeValue, '启用乐队', '菜单文案「启用智能体团队协作」应同步替换为「启用乐队」');
 	assert.equal(qsaCalls, initCalls, 'characterData 拦截不得触发全树扫描');
+	// 模拟首次挂载 Element 节点（内含「深度求索中，用时 0 秒 …」）：必须 0ms 同步替换，绝不先闪现「深度求索中」
+	const mountedText = { nodeType: 3, nodeValue: '深度求索中，用时 0 秒 …' };
+	const mountedEl = { nodeType: 1, textContent: '深度求索中，用时 0 秒 …', childNodes: [mountedText] };
+	moCb([{ type: 'childList', addedNodes: [mountedEl] }]);
+	assert.equal(mountedText.nodeValue, '正在演奏中 ♪，用时 0 秒 …', '首次挂载含「深度求索中」的 Element 时必须 0ms 同步替换为「正在演奏中 ♪」');
 	// 模拟 20 次高频元素节点变动（nodeType=1）：400ms 内最多只合并排期 1 次，不得立即重复扫描
 	for (let i = 0; i < 20; i++) {
 		moCb([{ type: 'childList', addedNodes: [{ nodeType: 1 }] }]);
 	}
 	assert.equal(qsaCalls, initCalls, '400ms 节流窗口内高频元素变动不得同步触发全树扫描');
 	assert.equal(scheduledTimers, 1, '400ms 节流窗口内 20 次元素变动应合并为 1 次 trailing 定时器');
+}
+
+
+// =========================================================================
+// v0.1.15 专项断言：24h 昼夜律动、黑胶报告卡、进度环、迷你音轨、暗夜皮肤、提示音
+// =========================================================================
+{
+
+	// 4) 主题 CSS 包含暗夜皮肤、迷你音轨柱、落针微动效与 prefers-reduced-motion 覆盖
+	assert.ok(clientCode.includes('html[data-ncm-theme="dark"]'), 'v0.1.15: 必须包含黑胶暗夜皮肤 CSS');
+	assert.ok(clientCode.includes('.ncm-mini-eq'), 'v0.1.15: 必须包含侧栏 3 根迷你音轨柱 CSS');
+	assert.ok(clientCode.includes('ncm-settle-pulse'), 'v0.1.15: 必须包含完成瞬间落针回弹动效');
+	assert.ok(clientCode.includes('ncm-vinyl-ring-wrap'), 'v0.1.15: 必须包含黑胶上下文进度环');
+	assert.ok(clientCode.includes('生成黑胶报告卡'), 'v0.1.15: 必须包含一键生成黑胶报告卡按钮');
+	assert.ok(clientCode.includes('24 小时昼夜律动'), 'v0.1.15: 必须包含 24 小时昼夜律动分布卡片');
+	assert.ok(clientCode.includes('黑胶暗夜'), 'v0.1.15: 插件设置必须包含黑胶暗夜选项');
+	assert.ok(clientCode.includes('完成提示音'), 'v0.1.15: 插件设置必须包含完成提示音开关');
 }
 
 // 自动在子进程中以 TZ=America/New_York 复测 DST，确保 UTC 环境下 npm test 同样覆盖夏令时

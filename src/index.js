@@ -20,7 +20,7 @@ import { basename, dirname, join } from 'node:path';
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.13';
+const PLUGIN_VERSION = '0.1.15';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
@@ -451,6 +451,7 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 			provider,
 			time,
 			day: localDayKey(time),
+			hour: new Date(time).getHours(),
 			cacheMiss,
 			cacheRead,
 			cacheWrite,
@@ -623,6 +624,21 @@ function foldSamplesToCompact(samples) {
 	return [...map.values()];
 }
 
+function foldSamplesToHourly(samples) {
+	const tokens = new Array(24).fill(0);
+	const requests = new Array(24).fill(0);
+	for (const s of samples) {
+		const h = Number.isInteger(s.hour) && s.hour >= 0 && s.hour < 24
+			? s.hour
+			: (s.time ? new Date(s.time).getHours() : -1);
+		if (h < 0 || h >= 24) continue;
+		const tot = (s.cacheMiss || 0) + (s.cacheRead || 0) + (s.cacheWrite || 0) + (s.output || 0);
+		tokens[h] += tot;
+		requests[h] += 1;
+	}
+	return { tokens, requests };
+}
+
 /** O(1) 流式遥测叠加：复用已缓存的历史基线，在流式吐字期间无需重扫全部历史事件 */
 function overlayLiveTelemetry(baseRes, live) {
 	if (!live || !live.streaming) return baseRes.telemetry;
@@ -713,10 +729,10 @@ function loadDiskFoldCache(filePath) {
 	try {
 		if (!filePath || !existsSync(filePath)) return new Map();
 		const raw = JSON.parse(readFileSync(filePath, 'utf8'));
-		if (!raw || raw.v !== 1 || typeof raw.entries !== 'object' || raw.entries === null) return new Map();
+		if (!raw || raw.v !== 2 || typeof raw.entries !== 'object' || raw.entries === null) return new Map();
 		const map = new Map();
 		for (const [id, entry] of Object.entries(raw.entries)) {
-			if (entry && typeof entry.key === 'string' && Array.isArray(entry.slices)) {
+			if (entry && typeof entry.key === 'string' && Array.isArray(entry.slices) && entry.hourly && Array.isArray(entry.hourly.tokens) && entry.hourly.tokens.length === 24) {
 				map.set(id, entry);
 			}
 		}
@@ -735,12 +751,12 @@ function saveDiskFoldCache(filePath, map) {
 		for (const [id, v] of map.entries()) {
 			// 只持久化磁盘已落盘会话的紧凑预聚合摘要，跳过易变 live:* 条目
 			if (v && typeof v.key === 'string' && v.key.startsWith('rev:')) {
-				entries[id] = { key: v.key, isSubagent: Boolean(v.isSubagent), slices: v.slices };
+				entries[id] = { key: v.key, isSubagent: Boolean(v.isSubagent), slices: v.slices, hourly: v.hourly || null };
 			}
 		}
 		const tmp = filePath + '.tmp.' + process.pid;
 		try {
-			writeFileSync(tmp, JSON.stringify({ v: 1, savedAt: Date.now(), entries }), 'utf8');
+			writeFileSync(tmp, JSON.stringify({ v: 2, savedAt: Date.now(), entries }), 'utf8');
 			renameSync(tmp, filePath);
 		} catch {
 			try { unlinkSync(tmp); } catch {}
@@ -790,6 +806,8 @@ export function aggregate(now, allSamples, sessionSummaries, titleMap, totalScan
 
 	const sliceMap = new Map();
 	const sessionMap = new Map();
+	const hourlyTokens = new Array(24).fill(0);
+	const hourlyRequests = new Array(24).fill(0);
 	let allTotalTokens = 0;
 
 	const addToBucket = (bucket, s, total, net, weighted) => {
@@ -862,10 +880,38 @@ export function aggregate(now, allSamples, sessionSummaries, titleMap, totalScan
 	for (const s of allSamples) {
 		if (s && Array.isArray(s.slices)) {
 			for (const slIn of s.slices) addSlice(s.id, s.isSubagent, slIn);
+			if (s.hourly && Array.isArray(s.hourly.tokens) && Array.isArray(s.hourly.requests)) {
+				for (let h = 0; h < 24; h++) {
+					hourlyTokens[h] += Number(s.hourly.tokens[h]) || 0;
+					hourlyRequests[h] += Number(s.hourly.requests[h]) || 0;
+				}
+			}
 		} else if (s) {
 			addSlice(s.sessionId, s.isSubagent, s);
+			const h = Number.isInteger(s.hour) && s.hour >= 0 && s.hour < 24
+				? s.hour
+				: (s.time ? new Date(s.time).getHours() : -1);
+			if (h >= 0 && h < 24) {
+				hourlyTokens[h] += (s.cacheMiss || 0) + (s.cacheRead || 0) + (s.cacheWrite || 0) + (s.output || 0);
+				hourlyRequests[h] += 1;
+			}
 		}
 	}
+
+	let peakHour = -1;
+	let peakHourVal = 0;
+	let totalHourTokens = 0;
+	let nightHourTokens = 0;
+	for (let h = 0; h < 24; h++) {
+		const v = hourlyTokens[h];
+		totalHourTokens += v;
+		if (h >= 22 || h <= 4) nightHourTokens += v;
+		if (v > peakHourVal) {
+			peakHourVal = v;
+			peakHour = h;
+		}
+	}
+	const nightSharePct = totalHourTokens > 0 ? Math.round((nightHourTokens / totalHourTokens) * 100) : 0;
 
 	let mainSessionCount = 0;
 	let subagentSessionCount = 0;
@@ -879,6 +925,12 @@ export function aggregate(now, allSamples, sessionSummaries, titleMap, totalScan
 		daily182: [...daily182Map.values()],
 		daily365: [...daily365Map.values()],
 		slices: [...sliceMap.values()],
+		hourly: {
+			tokens: hourlyTokens,
+			requests: hourlyRequests,
+			peakHour,
+			nightSharePct
+		},
 		meta: {
 			scannedSessions: totalScannedSessions,
 			attributedSessions: sessionMap.size,
@@ -899,17 +951,22 @@ function makeSettingsSchema() {
 			statsEnabled: { type: 'boolean', default: true },
 			capsuleEnabled: { type: 'boolean', default: true },
 			autoUpdateCheck: { type: 'boolean', default: true },
-			mergeSaveTokenPill: { type: 'boolean', default: true }
+			mergeSaveTokenPill: { type: 'boolean', default: true },
+			soundEnabled: { type: 'boolean', default: false },
+			appearance: { type: 'string', default: 'light' }
 		},
 		meta: {}
 	};
 	const schema = (value) => {
 		const s = value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {};
+		const ap = s.appearance === 'dark' || s.appearance === 'auto' ? s.appearance : 'light';
 		return {
 			statsEnabled: s.statsEnabled === void 0 ? true : Boolean(s.statsEnabled),
 			capsuleEnabled: s.capsuleEnabled === void 0 ? true : Boolean(s.capsuleEnabled),
 			autoUpdateCheck: s.autoUpdateCheck === void 0 ? true : Boolean(s.autoUpdateCheck),
-			mergeSaveTokenPill: s.mergeSaveTokenPill === void 0 ? true : Boolean(s.mergeSaveTokenPill)
+			mergeSaveTokenPill: s.mergeSaveTokenPill === void 0 ? true : Boolean(s.mergeSaveTokenPill),
+			soundEnabled: s.soundEnabled === void 0 ? false : Boolean(s.soundEnabled),
+			appearance: ap
 		};
 	};
 	schema.type = 'object';
@@ -988,6 +1045,10 @@ export async function readAllTitles(query, ids) {
 }
 
 function mountWebStats(webCtx, getConnection) {
+	if (!webCtx || !webCtx.webServer || typeof webCtx.webServer.register !== 'function') {
+		try { if (webCtx && webCtx.logger && typeof webCtx.logger.warn === 'function') webCtx.logger.warn('netease-red-theme: webServer unavailable, skipping routes'); } catch {}
+		return;
+	}
 	let cached = { at: 0, json: null, etag: '', payload: null };
 	let invalidated = true;
 	let inflight = null;
@@ -1027,7 +1088,9 @@ function mountWebStats(webCtx, getConnection) {
 		statsEnabled: true,
 		capsuleEnabled: true,
 		autoUpdateCheck: true,
-		mergeSaveTokenPill: true
+		mergeSaveTokenPill: true,
+		soundEnabled: false,
+		appearance: 'light'
 	};
 	let scope = null;
 
@@ -1080,7 +1143,9 @@ function mountWebStats(webCtx, getConnection) {
 				statsEnabled: cfg.statsEnabled !== false,
 				capsuleEnabled: cfg.capsuleEnabled !== false,
 				autoUpdateCheck: cfg.autoUpdateCheck !== false,
-				mergeSaveTokenPill: cfg.mergeSaveTokenPill !== false
+				mergeSaveTokenPill: cfg.mergeSaveTokenPill !== false,
+				soundEnabled: Boolean(cfg.soundEnabled),
+				appearance: cfg.appearance === 'dark' || cfg.appearance === 'auto' ? cfg.appearance : 'light'
 			};
 		} catch {
 			return { ...fallbackConfig };
@@ -1282,8 +1347,8 @@ function mountWebStats(webCtx, getConnection) {
 					: `rev:${entry.revision}`;
 
 				const hit = sessionFoldCache.get(entry.id);
-				if (hit && hit.key === cacheKey && Array.isArray(hit.slices)) {
-					compactSessions.push({ id: entry.id, isSubagent: hit.isSubagent, slices: hit.slices });
+				if (hit && hit.key === cacheKey && Array.isArray(hit.slices) && hit.hourly) {
+					compactSessions.push({ id: entry.id, isSubagent: hit.isSubagent, slices: hit.slices, hourly: hit.hourly });
 					return;
 				}
 
@@ -1304,9 +1369,10 @@ function mountWebStats(webCtx, getConnection) {
 				};
 				const res = collectSessionSamples(meta, events, st);
 				const compactSlices = foldSamplesToCompact(res.samples);
-				sessionFoldCache.set(entry.id, { key: cacheKey, isSubagent, slices: compactSlices });
+				const compactHourly = foldSamplesToHourly(res.samples);
+				sessionFoldCache.set(entry.id, { key: cacheKey, isSubagent, slices: compactSlices, hourly: compactHourly });
 				if (!liveSession) diskCacheDirty = true;
-				compactSessions.push({ id: entry.id, isSubagent, slices: compactSlices });
+				compactSessions.push({ id: entry.id, isSubagent, slices: compactSlices, hourly: compactHourly });
 			} catch (error) {
 				warn(`netease-red-theme: summarize ${entry.id} failed: ${String(error)}`);
 			}
@@ -1318,10 +1384,23 @@ function mountWebStats(webCtx, getConnection) {
 	};
 
 	/** 轻量单会话实时遥测端点（只读目标 sessionId，响应体 < 500B，流式期间毫秒级刷新） */
+	const getActiveStreamingIds = () => {
+		const now = Date.now();
+		const ids = [];
+		for (const [sid, st] of liveStreamMap.entries()) {
+			if (pruneStaleStream(st, now) && st.streaming) {
+				ids.push(sid);
+				if (ids.length >= 32) break;
+			}
+		}
+		return ids;
+	};
+
 	const buildLiveSessionPayload = async (sessionId) => {
 		const config = getConfig();
-		if (!config.statsEnabled) return { enabled: false, config, session: null };
-		if (!sessionId) return { enabled: true, config, session: null };
+		const activeSessionIds = getActiveStreamingIds();
+		if (!config.statsEnabled) return { enabled: false, config, activeSessionIds, session: null };
+		if (!sessionId) return { enabled: true, config, activeSessionIds, session: null };
 
 		let targetLive = null;
 		try {
@@ -1395,6 +1474,7 @@ function mountWebStats(webCtx, getConnection) {
 			return {
 				enabled: true,
 				config,
+				activeSessionIds,
 				session: {
 					id: sessionId,
 					model: res.latestModel,
@@ -1410,6 +1490,7 @@ function mountWebStats(webCtx, getConnection) {
 		return {
 			enabled: true,
 			config,
+			activeSessionIds,
 			session: {
 				id: sessionId,
 				model: res.latestModel,
@@ -1433,7 +1514,7 @@ function mountWebStats(webCtx, getConnection) {
 		if (!config.statsEnabled) {
 			const payload = { enabled: false, version: PLUGIN_VERSION, config, generatedAt: now };
 			const json = JSON.stringify(payload);
-			const etag = `W/"off-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}"`;
+			const etag = `W/"off-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}-${config.soundEnabled ? 1 : 0}-${config.appearance || 'light'}"`;
 			return { payload, json, etag };
 		}
 		if (cached.payload !== null && !invalidated && now - cached.at < CACHE_TTL_MS) {
@@ -1472,7 +1553,7 @@ function mountWebStats(webCtx, getConnection) {
 					if (oldest === void 0) break;
 					liveStreamMap.delete(oldest);
 				}
-				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${liveDeltaSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}"`;
+				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${liveDeltaSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}-${config.soundEnabled ? 1 : 0}-${config.appearance || 'light'}"`;
 				cached = { at: now, payload, json, etag };
 				invalidated = false;
 				return cached;
@@ -1825,6 +1906,8 @@ function mountWebStats(webCtx, getConnection) {
 				if (typeof parsed.capsuleEnabled === 'boolean') next.capsuleEnabled = parsed.capsuleEnabled;
 				if (typeof parsed.autoUpdateCheck === 'boolean') next.autoUpdateCheck = parsed.autoUpdateCheck;
 				if (typeof parsed.mergeSaveTokenPill === 'boolean') next.mergeSaveTokenPill = parsed.mergeSaveTokenPill;
+				if (typeof parsed.soundEnabled === 'boolean') next.soundEnabled = parsed.soundEnabled;
+				if (parsed.appearance === 'light' || parsed.appearance === 'dark' || parsed.appearance === 'auto') next.appearance = parsed.appearance;
 				fallbackConfig = next;
 				if (scope && typeof scope.update === 'function') {
 					await scope.update(next);
@@ -1836,7 +1919,7 @@ function mountWebStats(webCtx, getConnection) {
 				} else if (cached.payload && typeof cached.payload === 'object') {
 					cached.payload = { ...cached.payload, config: next };
 					cached.json = JSON.stringify(cached.payload);
-					cached.etag = `W/"cfg-${Date.now()}-${next.capsuleEnabled ? 1 : 0}-${next.autoUpdateCheck ? 1 : 0}-${next.mergeSaveTokenPill ? 1 : 0}"`;
+					cached.etag = `W/"cfg-${Date.now()}-${next.capsuleEnabled ? 1 : 0}-${next.autoUpdateCheck ? 1 : 0}-${next.mergeSaveTokenPill ? 1 : 0}-${next.soundEnabled ? 1 : 0}-${next.appearance || 'light'}"`;
 				}
 				diagLog('info', 'config', next);
 				send(200, { ok: true, config: next });
@@ -1851,8 +1934,10 @@ export function apply(ctx) {
 	let connectionRef = null;
 	if (typeof ctx.inject === 'function') {
 		ctx.inject(['connection'], (connCtx) => {
-			connectionRef = connCtx.connection;
-			connCtx.effect(() => () => { connectionRef = null; });
+			connectionRef = connCtx && connCtx.connection ? connCtx.connection : null;
+			if (connCtx && typeof connCtx.effect === 'function') {
+				connCtx.effect(() => () => { connectionRef = null; });
+			}
 		});
 		ctx.inject(['sessions', 'sessionPersistence', 'webServer', 'settings'], (webCtx) => {
 			mountWebStats(webCtx, () => connectionRef);
