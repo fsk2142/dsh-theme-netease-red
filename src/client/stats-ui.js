@@ -18,15 +18,16 @@ var NS = 'netease-red-theme';
 var STORAGE_KEY = 'ncm_red_stats_cache_v3';
 
 var LOCALE_ZH = {
-	nav: 'Token 统计看板',
-	title: 'Token 消耗分析',
+	nav: '律动统计',
+	title: '律动统计',
 	desc: '基于近半年 / 一年本机 DSH 会话日志增量归因（默认主指标：加权等效，支持点击日期与模型联动过滤）',
 	refresh: '刷新',
-	hideCapsule: '隐藏胶囊',
-	showCapsule: '显示胶囊',
+	hideCapsule: '全合一胶囊：开',
+	showCapsule: '全合一胶囊：关',
 	enableStats: '启用统计',
 	disableStats: '停用统计',
 	exportCsv: '导出 CSV',
+	exportDiag: '导出日志',
 	loading: '正在归因本地会话日志…',
 	error: '统计加载失败',
 	disabledMsg: 'Token 统计已暂停（网易云红主题仍正常生效）。点击右上角「启用统计」可随时恢复。',
@@ -90,7 +91,7 @@ var LOCALE_ZH = {
 	popSavedText: '已节省 ~{n} tok',
 	popCompressedText: '压缩 {n} 次',
 	popSessionTotal: '会话总计',
-	popTurnsCalls: '{turns} 轮提问 / {calls} 次调用',
+	popTurnsCalls: '{turns} 轮 / {calls} 步',
 	popAvgCache: '全轮次平均缓存',
 	pillCache: '缓存',
 	pillSaved: '省',
@@ -103,19 +104,21 @@ var LOCALE_ZH = {
 	popUncachedIn: '未缓存输入',
 	popCacheRead: '缓存读取',
 	popOutputTok: '输出',
-	popSessionAvgSpeed: '均速 {v}'
+	popSessionAvgSpeed: '均速 {v}',
+	streakBadge: '连续创作 {n} 天 ♪'
 };
 
 var LOCALE_EN = {
-	nav: 'Token Stats',
-	title: 'Token Usage Analytics',
+	nav: 'Rhythm Stats',
+	title: 'Rhythm Stats',
 	desc: 'Local 6-month / 1-year incremental attribution from DSH logs (default: Weighted Equivalent).',
 	refresh: 'Refresh',
-	hideCapsule: 'Hide Pill',
-	showCapsule: 'Show Pill',
+	hideCapsule: 'Unified Pill: ON',
+	showCapsule: 'Unified Pill: OFF',
 	enableStats: 'Enable',
 	disableStats: 'Pause',
 	exportCsv: 'CSV',
+	exportDiag: 'Export Logs',
 	loading: 'Aggregating local session logs…',
 	error: 'Failed to load',
 	disabledMsg: 'Token stats paused (NetEase Red theme remains active).',
@@ -178,7 +181,7 @@ var LOCALE_EN = {
 	popSavedText: 'Saved ~{n} tok',
 	popCompressedText: '{n} compressed',
 	popSessionTotal: 'Session Total',
-	popTurnsCalls: '{turns} turns / {calls} calls',
+	popTurnsCalls: '{turns}T / {calls}S',
 	popAvgCache: 'Avg cache',
 	pillCache: 'Cache',
 	pillSaved: 'Saved',
@@ -191,7 +194,8 @@ var LOCALE_EN = {
 	popUncachedIn: 'Uncached Input',
 	popCacheRead: 'Cache Read',
 	popOutputTok: 'Output',
-	popSessionAvgSpeed: 'avg {v}'
+	popSessionAvgSpeed: 'avg {v}',
+	streakBadge: '{n}d streak ♪'
 };
 
 function fmtTpl(tpl, vars) {
@@ -363,7 +367,7 @@ function scanNcmDomEnhancements() {
 				if (lastBtn && !(typeof lastBtn.closest === 'function' && lastBtn.closest('.ncm-dock-wrap')) &&
 					!String(lastBtn.textContent || '').trim() && typeof lastBtn.querySelector === 'function' && lastBtn.querySelector('svg')) {
 					targetBtn = lastBtn;
-					btnMode = document.querySelector('[data-chat-running]') ? 'stop' : 'play';
+					btnMode = (typeof document.querySelector === 'function' && document.querySelector('[data-chat-running]')) ? 'stop' : 'play';
 				}
 			}
 			if (targetBtn && typeof targetBtn.setAttribute === 'function') {
@@ -375,7 +379,7 @@ function scanNcmDomEnhancements() {
 
 		// 4) 标记运行中会话行「正在播放」呼吸红条与迷你音阶
 		var runningRows = document.querySelectorAll('[data-row-key^="session:"]');
-		var anyRunning = Boolean(document.querySelector('[data-chat-running]'));
+		var anyRunning = typeof document.querySelector === 'function' && Boolean(document.querySelector('[data-chat-running], [data-ncm-play-btn="stop"]'));
 		for (var ri = 0; ri < runningRows.length; ri++) {
 			var sRow = runningRows[ri];
 			if (!sRow || typeof sRow.getAttribute !== 'function') continue;
@@ -389,7 +393,33 @@ function scanNcmDomEnhancements() {
 				sRow.removeAttribute('data-ncm-now-playing');
 			}
 		}
-		if (anyRunning) syncStreamingState(true);
+		syncStreamingState(anyRunning);
+
+		// 4.5) 将「深度求索中」状态文案替换为「正在编曲中 ♪」（仅更新文本节点，保留计时后缀）
+		var deepNodes = document.querySelectorAll('[data-chat-running], [class*="_deepDiving"], [class*="_shimmer"], [class*="_thinking"], [class*="_status"]');
+		for (var di = 0; di < deepNodes.length; di++) {
+			var dn = deepNodes[di];
+			if (!dn || !dn.childNodes) continue;
+			for (var dc = 0; dc < dn.childNodes.length; dc++) {
+				var chNode = dn.childNodes[dc];
+				if (chNode && chNode.nodeType === 3 && typeof chNode.nodeValue === 'string' && chNode.nodeValue.indexOf('深度求索中') >= 0) {
+					chNode.nodeValue = chNode.nodeValue.replace('深度求索中', '正在编曲中 ♪');
+				}
+			}
+			// 兜底：若文案嵌套在子 span 中，向下查一层
+			if (typeof dn.querySelectorAll === 'function') {
+				var subSpans = dn.querySelectorAll('span, div');
+				for (var ds = 0; ds < subSpans.length; ds++) {
+					var sp = subSpans[ds];
+					if (sp && sp.childNodes && sp.childNodes.length === 1 && sp.childNodes[0].nodeType === 3) {
+						var v = sp.childNodes[0].nodeValue;
+						if (typeof v === 'string' && v.indexOf('深度求索中') >= 0) {
+							sp.childNodes[0].nodeValue = v.replace('深度求索中', '正在编曲中 ♪');
+						}
+					}
+				}
+			}
+		}
 
 		// 5) 标记思考链折叠标题（编曲中红线）
 		var thinkBtns = document.querySelectorAll('button[aria-expanded]:not([data-ncm-thinking-hdr="1"]), summary:not([data-ncm-thinking-hdr="1"])');
@@ -607,6 +637,39 @@ function metricValue(row, metric) {
 
 function fmtMetric(val, metric) {
 	return metric === 'calls' ? fmtInt(val) : fmtTok(val);
+}
+
+function downloadDiagLog(lastErr) {
+	if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof fetch !== 'function') return;
+	fetch('/netease-red/diag', { headers: { accept: 'application/json' } })
+		.then(function (r) { return r.ok ? r.json() : { error: 'HTTP ' + r.status }; })
+		.catch(function (e) { return { error: String(e && e.message ? e.message : e) }; })
+		.then(function (hostDiag) {
+			var rootEl = document.documentElement;
+			var clientDiag = {
+				userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+				viewport: typeof window !== 'undefined' ? (window.innerWidth + 'x' + window.innerHeight) : '',
+				rootFlags: {
+					hideStStrip: rootEl ? rootEl.getAttribute('data-ncm-hide-st-strip') : null,
+					hideOfficialCtx: rootEl ? rootEl.getAttribute('data-ncm-hide-official-ctx') : null,
+					streaming: rootEl ? rootEl.getAttribute('data-ncm-streaming') : null
+				},
+				lastClientError: lastErr || null
+			};
+			var lines = [
+				'=== dsh-theme-netease-red Diagnostic Log ===',
+				JSON.stringify({ host: hostDiag, client: clientDiag }, null, 2)
+			];
+			var blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+			var url = URL.createObjectURL(blob);
+			var a = document.createElement('a');
+			a.href = url;
+			a.download = 'dsh-netease-red-diag.log';
+			document.body.appendChild(a);
+			a.click();
+			a.remove();
+			setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+		});
 }
 
 function downloadCsv(daily182) {
@@ -930,7 +993,7 @@ function NetEaseStatsSectionInner(props) {
 				.catch(function (e) { if (alive) setErr(String(e && e.message ? e.message : e)); });
 		};
 		load(tick > 0);
-		var timer = setInterval(function () { load(false); }, 20000);
+		var timer = setInterval(function () { load(false); }, 60000);
 		var onVis = function () { if (typeof document !== 'undefined' && document.visibilityState === 'visible') load(false); };
 		if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis);
 		return function () {
@@ -944,8 +1007,16 @@ function NetEaseStatsSectionInner(props) {
 
 	var updateConfig = function (patch) {
 		setBusy(true);
-		var mergedCfg = Object.assign({}, (data && data.config) || { statsEnabled: true, capsuleEnabled: true, autoUpdateCheck: true, mergeSaveTokenPill: true }, patch);
+		var prevCfg = (data && data.config) || { statsEnabled: true, capsuleEnabled: true, autoUpdateCheck: true, mergeSaveTokenPill: true };
+		var mergedCfg = Object.assign({}, prevCfg, patch);
+		// 立即乐观更新 UI 与胶囊显隐状态，不等后台长会话重扫
 		syncSaveTokenStrip(computeShouldHideSaveToken(mergedCfg));
+		syncOfficialContextPill(computeShouldHideOfficialCtx(mergedCfg));
+		if (data) {
+			var nextData = Object.assign({}, data, { config: mergedCfg });
+			sharedPayload = nextData;
+			setData(nextData);
+		}
 		fetch('/netease-red/config', {
 			method: 'POST',
 			headers: { 'content-type': 'application/json' },
@@ -953,10 +1024,18 @@ function NetEaseStatsSectionInner(props) {
 		})
 			.then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
 			.then(function (res) {
-				sharedEtag = '';
-				if (res && res.config) syncSaveTokenStrip(computeShouldHideSaveToken(res.config));
-					syncOfficialContextPill(computeShouldHideOfficialCtx(res.config));
-				setTick(function (k) { return k + 1; });
+				var finalCfg = (res && res.config) || mergedCfg;
+				syncSaveTokenStrip(computeShouldHideSaveToken(finalCfg));
+				syncOfficialContextPill(computeShouldHideOfficialCtx(finalCfg));
+				if (sharedPayload) {
+					sharedPayload = Object.assign({}, sharedPayload, { config: finalCfg });
+					setData(sharedPayload);
+				}
+				// 仅在启停统计开关切换时才强制重拉 /stats
+				if (typeof patch.statsEnabled === 'boolean' && patch.statsEnabled !== prevCfg.statsEnabled) {
+					sharedEtag = '';
+					setTick(function (k) { return k + 1; });
+				}
 				if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ncm-stats-config-changed'));
 			})
 			.catch(function (e) { setErr(String(e && e.message ? e.message : e)); })
@@ -966,13 +1045,21 @@ function NetEaseStatsSectionInner(props) {
 	var cfg = (data && data.config) || { statsEnabled: true, capsuleEnabled: true, autoUpdateCheck: true, mergeSaveTokenPill: true };
 	var meta = (data && data.meta) || { scannedSessions: 0, attributedSessions: 0, mainSessionCount: 0, subagentSessionCount: 0, totalRequests: 0, elapsedMs: 0 };
 
+	var headerStreak = 0;
+	if (data && Array.isArray(data.daily182)) {
+		for (var hsi = data.daily182.length - 1; hsi >= 0; hsi--) {
+			if (data.daily182[hsi] && data.daily182[hsi].requests > 0) headerStreak += 1;
+			else if (hsi < data.daily182.length - 1) break;
+		}
+	}
 	var header = react.createElement('div', null,
 		react.createElement('div', { style: S.headRow },
 			react.createElement(VinylDiscSvg, { size: 22, spin: true }),
 			react.createElement('h2', { style: S.title }, t('title')),
 			data && data.enabled !== false
 				? react.createElement('span', { style: S.metaBadge }, meta.attributedSessions + '/' + meta.scannedSessions + ' 会话 · ' + fmtInt(meta.totalRequests) + ' 次调用 · ' + meta.elapsedMs + 'ms')
-				: null
+				: null,
+			headerStreak > 0 ? react.createElement('span', { style: { fontSize: '11.5px', padding: '2px 10px', borderRadius: '999px', background: 'rgba(236,65,65,0.12)', color: '#EC4141', fontWeight: '600', fontVariantNumeric: 'tabular-nums' } }, fmtTpl(t('streakBadge'), { n: headerStreak })) : null
 		),
 		react.createElement('p', { style: S.desc }, t('desc'))
 	);
@@ -1081,7 +1168,7 @@ function NetEaseStatsSectionInner(props) {
 	}
 
 	var totIn = totUnc + totCR + totCW;
-	var avgHitRate = totIn > 0 ? (Math.round((totCR / totIn) * 1000) / 10) : 0;
+	var avgHitRate = totIn > 0 ? (Math.round((totCR / totIn) * 10000) / 100) : 0;
 	var mainVal = metricValue({ uncached: totUnc, cacheRead: totCR, cacheWrite: totCW, output: totOut, requests: totReq }, metric);
 	var activeDaysCount = Object.keys(activeDaySet).length;
 	var avgPerActiveDay = activeDaysCount > 0 ? Math.round(mainVal / activeDaysCount) : 0;
@@ -1118,8 +1205,15 @@ function NetEaseStatsSectionInner(props) {
 			})
 		),
 		react.createElement('button', { style: S.btn, onClick: function () { sharedEtag = ''; setTick(function (k) { return k + 1; }); } }, t('refresh')),
-		react.createElement('button', { style: S.btn, disabled: busy, onClick: function () { updateConfig({ capsuleEnabled: !cfg.capsuleEnabled }); } }, cfg.capsuleEnabled ? t('hideCapsule') : t('showCapsule')),
-		react.createElement('button', { style: S.btn, disabled: busy, onClick: function () { var nextVal = cfg.mergeSaveTokenPill === false; if (nextVal) saveTokenAvailable = null; updateConfig({ mergeSaveTokenPill: nextVal }); } }, cfg.mergeSaveTokenPill === false ? t('mergeStOff') : t('mergeStOn')),
+		react.createElement('button', {
+			style: cfg.capsuleEnabled ? S.btnRed : S.btn,
+			disabled: busy,
+			onClick: function () {
+				var nextOn = !cfg.capsuleEnabled;
+				if (nextOn) saveTokenAvailable = null;
+				updateConfig({ capsuleEnabled: nextOn, mergeSaveTokenPill: nextOn });
+			}
+		}, cfg.capsuleEnabled ? t('hideCapsule') : t('showCapsule')),
 		react.createElement('button', { style: S.btn, onClick: function () { downloadCsv(activeDaily); } }, t('exportCsv'))
 	);
 
@@ -1140,7 +1234,7 @@ function NetEaseStatsSectionInner(props) {
 		),
 		react.createElement('div', { style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t('kpiHitRate')),
-			react.createElement('div', { style: Object.assign({}, S.kpiVal, { color: '#22A06B' }) }, avgHitRate + '%'),
+			react.createElement('div', { style: Object.assign({}, S.kpiVal, { color: '#22A06B' }) }, avgHitRate.toFixed(2) + '%'),
 			react.createElement('div', { style: S.kpiSub }, '总输入 ' + fmtTok(totIn) + (totReas > 0 ? ' · 思考 ' + fmtTok(totReas) : ''))
 		),
 		react.createElement('div', { style: S.kpiCard },
@@ -1221,12 +1315,12 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.10')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.11')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error
 					? react.createElement('span', { style: { color: '#22A06B' } }, '✓ ' + t('latestLabel'))
-					: (upd && upd.error ? react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, upd.error) : null))
+					: (upd && upd.error ? react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)', whiteSpace: 'nowrap', flexShrink: 0 } }, upd.error) : null))
 		),
 		react.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } },
 			upd && upd.hasUpdate ? react.createElement('button', {
@@ -1244,6 +1338,7 @@ function NetEaseStatsSectionInner(props) {
 				}
 			}, copiedKey === 'cli' ? t('copied') : t('copyCli')) : null,
 			react.createElement('button', { style: S.btn, disabled: updBusy, onClick: function () { runUpdateCheck(true); } }, updBusy ? t('checkingUpdate') : t('checkUpdateNow')),
+			react.createElement('button', { style: S.btn, onClick: function () { downloadDiagLog(err); } }, t('exportDiag')),
 			react.createElement('button', { style: S.btn, disabled: busy, onClick: function () { updateConfig({ autoUpdateCheck: cfg.autoUpdateCheck === false }); } }, cfg.autoUpdateCheck === false ? t('autoUpdateOff') : t('autoUpdateOn')),
 			react.createElement('button', { style: S.btn, disabled: busy, onClick: function () { updateConfig({ statsEnabled: false }); } }, t('disableStats'))
 		)
@@ -1450,7 +1545,7 @@ function ComposerTelemetryPillInner(props) {
 						ctxTokens > 0 ? react.createElement('span', { className: 'ncm-playhead-dot' }) : null
 					)
 				),
-				react.createElement('strong', { style: { color: '#22A06B' } }, fmtTok(ctxTokens) + '/' + fmtTok(limit) + ' (' + ctxPct + '%)')
+				react.createElement('strong', { style: { color: '#22A06B', whiteSpace: 'nowrap', flexShrink: 0 } }, fmtTok(ctxTokens) + '/' + fmtTok(limit) + ' (' + ctxPct + '%)')
 			),
 			react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } },
 				fmtTpl(t('popTurnsCalls'), { turns: tel ? tel.totalTurns : 0, calls: tel ? tel.totalCalls : 0 }) +

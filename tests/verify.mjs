@@ -5,20 +5,29 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { spawnSync } from 'node:child_process';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const testFoldCache = join(tmpdir(), `ncm-red-test-fold-${process.pid}-${Date.now()}.json`);
+process.env.NCM_FOLD_CACHE_PATH = testFoldCache;
+const staleTmpFile = testFoldCache + '.tmp.99999';
+writeFileSync(staleTmpFile, '{"broken":true}', 'utf8');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
 const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.10', 'package.json version 应为 0.1.10');
+assert.equal(pkg.version, '0.1.11', 'package.json version 应为 0.1.11');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
+assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
+assert.equal(pkg.icon, './icon.svg');
+assert.equal(pkg.dsh.icon, './icon.svg');
+assert.equal(pkg.exports['./icon'], './icon.svg');
 
 // P1-8: engines.dsh 放宽至覆盖未来版本及更高版本预发布
 assert.ok(pkg.engines && typeof pkg.engines.dsh === 'string');
@@ -207,7 +216,8 @@ const liveSessions = [
 		id: 'sess-multistep',
 		seq: 6,
 		header: { id: 'sess-multistep', title: '多步轮次防虚高测试', createdAt: now - 50000 },
-		snapshotEvents: () => [{
+		_snapCalls: 0,
+		snapshotEvents() { this._snapCalls += 1; return [{
 			type: 'turn/start',
 			time: now - 20000,
 			data: { turn: 1 }
@@ -236,6 +246,36 @@ const liveSessions = [
 				message: { source: { provider: 'deepseek', model: 'DeepSeek-V4.1-Flash' } },
 				stream: [{ type: 'text-chunks', time0: now - 10000, index: 0, dt: [3000, 3000], texts: ['d', 'e', 'f'] }],
 				usage: { inputTokens: 500, cacheReadTokens: 99500, cacheWriteTokens: 0, outputTokens: 1200 }
+			}
+		}]; }
+	},
+	// 思考链回退回归：content 仅保留 text 块，但 stream 含 reasoning-chunks(300) + text-chunks(700)，期望 30%
+	{
+		id: 'sess-stream-reason-fallback',
+		seq: 7,
+		header: { id: 'sess-stream-reason-fallback', title: '思考链流回退测试', createdAt: now - 45000 },
+		snapshotEvents: () => [{
+			type: 'turn/start',
+			time: now - 15000,
+			data: { turn: 1 }
+		}, {
+			type: 'step/start',
+			time: now - 14500,
+			data: { turn: 1, step: 1 }
+		}, {
+			type: 'assistant/message',
+			time: now - 5000,
+			data: {
+				turn: 1, step: 1,
+				message: {
+					source: { provider: 'deepseek', model: 'DeepSeek-V4.1-Flash' },
+					content: [{ type: 'text', text: '仅保留压缩后的正文块' }]
+				},
+				stream: [
+					{ type: 'reasoning-chunks', time0: now - 13000, index: 0, dt: [1000], chunks: ['r'.repeat(300)] },
+					{ type: 'text-chunks', time0: now - 11000, index: 1, dt: [2000], chunks: ['t'.repeat(700)] }
+				],
+				usage: { inputTokens: 500, cacheReadTokens: 4500, cacheWriteTokens: 0, outputTokens: 350 }
 			}
 		}]
 	},
@@ -323,7 +363,7 @@ const mockWebCtx = {
 			},
 			// P1-5: 400 天前的历史记录（200 万 token）：超出一年窗口，必须同时被 daily365 与 slices 排除
 			{
-				header: { id: 'sess-old-400d', title: '400天前超窗会话', createdAt: now - 400 * 86400000 },
+				header: { id: 'sess-old-400d', title: '400天前超窗会话', createdAt: now - 400 * 86400000, updatedAt: now - 400 * 86400000 },
 				revision: 'rev-old-400'
 			}
 		],
@@ -425,11 +465,14 @@ const invokeReq = async (path, { method = 'GET', headers = {}, url = path, bodyS
 	return { status, headers: resHeaders, text: body, json: body ? JSON.parse(body) : null };
 };
 
+// 启动时应自动清理崩溃残留的 .tmp.* 垃圾文件
+assert.equal(existsSync(staleTmpFile), false, '启动加载磁盘预聚合缓存时应自动清理残留 .tmp.* 文件');
+
 // 并发请求合并 + P1-5 + P2-11 + P2-12 校验
 const [res1, res2] = await Promise.all([invokeReq('/netease-red/stats'), invokeReq('/netease-red/stats')]);
 assert.equal(res1.status, 200);
 assert.equal(res2.status, 200);
-assert.equal(openCalls, 3, '3 个磁盘会话应各只 open 一次（并发去重）');
+assert.equal(openCalls, 2, '超 366 天旧会话应直接跳过不读盘，仅 open 2 个有效磁盘会话');
 assert.equal(res1.json.daily182.length, 182, '应返回近 26 周（182 天）贡献网格数据');
 
 // P1-5: daily365 与 slices 严格一致（包含 300 天前、排除 400 天前）；daily182 严格排除 300 天前
@@ -448,7 +491,7 @@ assert.ok(sumDaily365 >= 1050000 && sumDaily365 < 2000000, '一年窗口应包�
 assert.equal(res1.json.sessionsById, undefined, 'P2-11: /stats 不再下发冗余 sessionsById');
 assert.equal(res1.json.topSessions, undefined, 'P2-12: /stats 不再下发客户端零引用的 topSessions');
 assert.equal(res1.json.today, undefined, 'P2-12: /stats 不再下发客户端零引用的 today');
-assert.equal(res1.json.meta.mainSessionCount, 5);
+assert.equal(res1.json.meta.mainSessionCount, 6);
 assert.equal(res1.json.meta.subagentSessionCount, 1);
 
 // ETag 304 校验
@@ -504,7 +547,13 @@ assert.equal(liveAttempt.json.session.telemetry.streamMs, 4000, 'assistant/attem
 		sh({ frame: { type: 'start', attemptId: 'sess-multistep:3', revision: 1, turn: 1, step: 3, time: now - 900 } });
 		sh({ frame: { type: 'chunk', attemptId: 'sess-multistep:3', revision: 1, turn: 1, step: 3, time: now - 500, chunk: { type: 'text-delta', delta: '本步流式输出测试文本大约二十八个字符长度内容' } } });
 	}
+	const msTarget = liveSessions.find((s) => s.id === 'sess-multistep');
+	const beforeSnaps = msTarget._snapCalls;
 	const liveMs = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': 'sess-multistep' } });
+	for (let k = 0; k < 4; k++) {
+		await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': 'sess-multistep' } });
+	}
+	assert.equal(msTarget._snapCalls - beforeSnaps, 1, '方案 A: 流式期间 seq 未变时连续 5 次 /live 只能触发 1 次 snapshotEvents()（O(1) 缓存命中）');
 	const telMs = liveMs.json.session.telemetry;
 	assert.equal(telMs.streaming, true, '多步第 3 步应处于 streaming=true');
 	assert.ok(telMs.e2eTokPerSec > 0 && telMs.e2eTokPerSec < 500, `多步轮次 e2e 不得被 step/start 截断导致虚高（当前 ${telMs.e2eTokPerSec}）`);
@@ -517,6 +566,29 @@ assert.equal(liveAttempt.json.session.telemetry.streamMs, 4000, 'assistant/attem
 	assert.ok(telMs.sessionAvgTokPerSec > 0 && telMs.sessionAvgTokPerSec < 500, `全会话均速应为合理值（当前 ${telMs.sessionAvgTokPerSec}）`);
 	for (const sh of streamHandlers) {
 		sh({ frame: { type: 'end', attemptId: 'sess-multistep:3', revision: 1, turn: 1, step: 3, time: now - 100 } });
+	}
+}
+
+// 思考链回归 ①：content 仅剩 text 块时，streamInfo 回退不被遮蔽，正确算出 30%
+{
+	const liveFb = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': 'sess-stream-reason-fallback' } });
+	assert.equal(liveFb.json.session.telemetry.reasoningPercent, 30, 'content 无 thinking 块时应回退到 streamInfo 算出 30%');
+	assert.equal(liveFb.json.session.telemetry.contentPercent, 70);
+}
+
+// 思考链回归 ②：流式期间 reasoning-delta + text-delta 实时驱动双色条（不再恒 0%）
+{
+	for (const sh of streamHandlers) {
+		sh({ frame: { type: 'start', attemptId: 'sess-brand-new:reason-live', revision: 1, turn: 1, step: 1, time: now - 3000 } });
+		sh({ frame: { type: 'chunk', attemptId: 'sess-brand-new:reason-live', revision: 1, turn: 1, step: 1, time: now - 2000, chunk: { type: 'reasoning-delta', delta: '思'.repeat(60) } } });
+		sh({ frame: { type: 'chunk', attemptId: 'sess-brand-new:reason-live', revision: 1, turn: 1, step: 1, time: now - 1000, chunk: { type: 'text-delta', delta: '正'.repeat(40) } } });
+	}
+	const liveR = await invokeReq('/netease-red/live', { headers: { 'x-ncm-session-id': 'sess-brand-new' } });
+	assert.equal(liveR.json.session.telemetry.reasoningPercent, 60, '流式期间思考链比例应实时为 60%（不再恒 0%）');
+	assert.equal(liveR.json.session.telemetry.contentPercent, 40);
+	assert.equal(liveR.json.session.telemetry.hasReasoningBreakdown, true);
+	for (const sh of streamHandlers) {
+		sh({ frame: { type: 'end', attemptId: 'sess-brand-new:reason-live', revision: 1, turn: 1, step: 1, time: now - 500 } });
 	}
 }
 
@@ -561,13 +633,49 @@ assert.notEqual(resAfterDelta.headers.etag, res1.headers.etag);
 
 // P2-10: 所有 4 个路由均接入 connection.requestRejection 安全围栏
 rejectReason = 'unauthorized origin';
-for (const ep of ['/netease-red/stats', '/netease-red/live', '/netease-red/update-check']) {
+for (const ep of ['/netease-red/stats', '/netease-red/live', '/netease-red/update-check', '/netease-red/diag']) {
 	const blocked = await invokeReq(ep);
 	assert.equal(blocked.status, 403, `P2-10: ${ep} 必须校验 requestRejection 并返回 403`);
 }
 const blockedCfg = await invokeReq('/netease-red/config', { method: 'POST', bodyStr: '{}' });
 assert.equal(blockedCfg.status, 403, 'P2-10: /netease-red/config 必须校验 requestRejection 并返回 403');
 rejectReason = null;
+
+// 诊断日志端点校验：返回版本、缓存大小与有界日志数组，不含敏感内容
+const diagRes = await invokeReq('/netease-red/diag');
+assert.equal(diagRes.status, 200, '/netease-red/diag 应返回 200');
+assert.equal(diagRes.json.version, '0.1.11');
+assert.ok(Array.isArray(diagRes.json.logs) && diagRes.json.logs.length > 0, '/netease-red/diag 应记录启动与聚合诊断日志');
+assert.ok(diagRes.json.caches && typeof diagRes.json.caches.liveStreamMapSize === 'number');
+
+// 有界容量回归 ①：liveStreamMap 上限 256 校验（防内存无限增长，能挡住 while(false) 变异）
+{
+	for (let i = 0; i < 300; i++) {
+		for (const sh of streamHandlers) {
+			sh({ frame: { type: 'start', attemptId: `sess-cap-${i}:1`, revision: 1, turn: 1, step: 1, time: now - 1000 } });
+		}
+	}
+	await invokeReq('/netease-red/stats');
+	const diagAfter300 = await invokeReq('/netease-red/diag');
+	assert.ok(diagAfter300.json.caches.liveStreamMapSize <= 256, `liveStreamMap 必须严格受 256 上限约束（当前 ${diagAfter300.json.caches.liveStreamMapSize}）`);
+	// 结束后超过 5 分钟的条目应被自动 GC 删除
+	for (const sh of streamHandlers) {
+		sh({ frame: { type: 'start', attemptId: 'sess-gc-old:1', revision: 1, turn: 1, step: 1, time: now - 400000 } });
+		sh({ frame: { type: 'end', attemptId: 'sess-gc-old:1', revision: 1, turn: 1, step: 1, time: now - 399000 } });
+	}
+	await invokeReq('/netease-red/stats');
+	const diagAfterGc = await invokeReq('/netease-red/diag');
+	assert.ok(diagAfterGc.json.caches.liveStreamMapSize <= 256);
+}
+
+// 有界容量回归 ②：DIAG_LOG_MAX = 200 上限校验（连续写入 230 条日志后严格截断至 200）
+{
+	for (let i = 0; i < 230; i++) {
+		await invokeReq('/netease-red/config', { method: 'POST', bodyStr: JSON.stringify({ autoUpdateCheck: i % 2 === 0 }) });
+	}
+	const diagAfter230 = await invokeReq('/netease-red/diag');
+	assert.equal(diagAfter230.json.logs.length, 200, `诊断环形日志必须严格封顶 200 条（当前 ${diagAfter230.json.logs.length}）`);
+}
 
 // P2-17: /netease-red/config 超大请求体返回 413
 const hugeCfg = await invokeReq('/netease-red/config', { method: 'POST', bodyStr: 'x'.repeat(70000) });
@@ -593,13 +701,19 @@ assert.ok(clientCode.includes('data-ncm-ws-icon="open"') && clientCode.includes(
 assert.ok(clientCode.includes('--ncm-composer-bezel') && clientCode.includes('#FAFAFB'), '应包含反重力同款灰底与外框渲染样式');
 assert.ok(clientCode.includes('data-ncm-play-btn="play"') && clientCode.includes('data-ncm-play-btn="stop"'), '应包含播放/暂停发送键样式');
 assert.ok(clientCode.includes('ncm-bar-wave') && clientCode.includes('data-ncm-streaming="1"'), '应包含流式音浪流光与黑胶加速规则');
+assert.ok(clientCode.includes('width: 448px'), '弹卡宽度应加大至 448px 防止底行折行');
+assert.ok(clientCode.includes('border-radius: 0 0 11px 11px'), '底栏胶囊应采用嵌入输入框下沿的底座圆角风格');
+assert.ok(clientCode.includes('%23D4A673'), '折叠态工作区图标应采用与 icon.svg 同款的竖向牛皮纸袋黑胶样式');
+assert.ok(clientCode.includes('ncm-tool-pulse') && clientCode.includes('ncm-heart-pop') && clientCode.includes('blockquote'), '应包含工具音轨脉动、乐评引用块与红心点赞动效');
+assert.ok(clientCode.includes('正在编曲中 ♪'), '应包含「深度求索中 -> 正在编曲中 ♪」文案替换逻辑');
+assert.ok(clientCode.includes('/netease-red/diag') && clientCode.includes('导出日志'), '客户端应包含一键导出诊断日志按钮');
 assert.ok(clientCode.includes('data-ncm-hero-vinyl="1"') && clientCode.includes('data-ncm-now-playing="1"') && clientCode.includes('data-ncm-track-hdr="1"'), '应包含空会话黑胶、正在播放呼吸条与代码块音轨栏样式');
 assert.ok(!clientCode.includes('contextWindowLimit'), '已移除手动上下文基准设置');
 
 // P2-13: README 同步检查
 assert.ok(!readme.includes('右下角迷你遥测胶囊'), 'P2-13: README 不应再写过时的「右下角迷你遥测胶囊」');
 assert.ok(!readme.includes('调整上下文基准'), 'P2-13: README 不应再写已删除的「调整上下文基准」');
-assert.ok(readme.includes('TTFT') && readme.includes('Token Saver') && readme.includes('黑胶'), 'P2-13: README 应覆盖 v0.1.5~v0.1.7 全部功能');
+assert.ok(readme.includes('TTFT') && readme.includes('Token Saver') && readme.includes('黑胶') && readme.includes('音浪律动') && readme.includes('律动统计') && readme.includes('正在编曲中'), 'README 应完整同步 v0.1.11 新增音乐视觉与律动统计功能');
 assert.ok(readme.includes('半年 | 一年') && !readme.includes('90天 | 全部'), 'README 时间窗文案应为「半年 | 一年」');
 assert.ok(!clientCode.includes('9999'), '客户端时间窗上限应与 182 天口径一致，不再使用 9999');
 
@@ -672,6 +786,9 @@ const nsLocale = registeredLocales['netease-red-theme'] || {};
 const zhDict = nsLocale.zh;
 const enDict = nsLocale.en;
 assert.ok(zhDict && enDict, '应同时注册 zh-CN 与 en-US 语言包');
+assert.equal(zhDict.nav, '律动统计', '设置侧栏入口名应为「律动统计」');
+assert.equal(zhDict.title, '律动统计', '看板标题应为「律动统计」');
+assert.equal(enDict.nav, 'Rhythm Stats', '英文入口名应为 Rhythm Stats');
 assert.equal(zhDict.wHalfYear, '半年', '中文第 5 时间窗标签应为「半年」');
 assert.equal(zhDict.wYear, '一年', '中文第 6 时间窗标签应为「一年」');
 assert.equal(enDict.wHalfYear, '6m', '英文第 5 时间窗标签应为「6m」');
@@ -953,6 +1070,8 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 		querySelector: (sel) => (sel.includes('_folder') ? openIconWrap : null),
 		nextElementSibling: null
 	});
+	const deepTextNode = { nodeType: 3, nodeValue: '深度求索中，用时 1 秒 …' };
+	const deepStatusEl = mkEl({ 'data-chat-running': '' }, { childNodes: [deepTextNode], querySelectorAll: () => [] });
 	const closedWsRow = mkEl({ 'data-row-key': 'workspace:fpga_prj', 'aria-expanded': 'false' }, {
 		querySelector: (sel) => (sel.includes('_folder') ? closedIconWrap : null),
 		nextElementSibling: null
@@ -970,6 +1089,7 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 			querySelectorAll: (sel) => {
 				if (sel.includes('[data-composer-seat]')) return [officialCtxBtn, officialUsageBtn, officialActivityBtn, ourPillBtn];
 				if (sel.includes('workspace:')) return [openWsRow, closedWsRow];
+				if (sel.includes('_deepDiving')) return [deepStatusEl];
 				return [];
 			}
 		}
@@ -992,6 +1112,7 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 	assert.equal(ourPillBtn.getAttribute('data-ncm-official-ctx'), null, '本插件自己的胶囊按钮不得被误标隐藏');
 	assert.equal(openIconWrap.getAttribute('data-ncm-ws-icon'), 'open', '展开的工作区文件夹应切换为完整黑胶唱片（open）');
 	assert.equal(closedIconWrap.getAttribute('data-ncm-ws-icon'), 'closed', '折叠的工作区文件夹应切换为半露唱片袋黑胶（closed）');
+	assert.equal(deepTextNode.nodeValue, '正在编曲中 ♪，用时 1 秒 …', '「深度求索中」应自动替换为「正在编曲中 ♪」并保留计时后缀');
 
 	// 性能回归校验：400ms 最小扫描间隔 + 过滤纯文本流式变动，避免 60fps 全树重扫
 	let moCb = null;
@@ -1041,4 +1162,5 @@ if (process.env.NCM_DST_CHILD !== '1') {
 	assert.equal(child.status, 0, 'TZ=America/New_York 夏令时子进程回归测试必须全绿');
 }
 
+try { rmSync(testFoldCache, { force: true }); } catch {}
 console.log('ALL P0/P1/P2 FIXES + HOOKS LOOP GUARD + DST SUBPROCESS CHECKS PASSED! client.js bytes:', clientCode.length);

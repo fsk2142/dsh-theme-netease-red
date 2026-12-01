@@ -1,3 +1,7 @@
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+
 /**
  * dsh-theme-netease-red — 宿主侧插件（v0.1.7 全面修复版）
  *
@@ -16,18 +20,21 @@
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.10';
+const PLUGIN_VERSION = '0.1.11';
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
 const RELEASE_PAGE_URL = `https://github.com/${GITHUB_REPO}/releases`;
 const UPDATE_CACHE_TTL_MS = 6 * 3600 * 1000;
 
-const CACHE_TTL_MS = 8000;
-const LIST_TTL_MS = 15000;
+const CACHE_TTL_MS = 60000;
+const LIST_TTL_MS = 30000;
 const DISK_CONCURRENCY = 6;
 const TITLE_BATCH_SIZE = 60;
 const LIVE_STREAM_IDLE_TIMEOUT_MS = 60000;
+const LIVE_STREAM_GC_MS = 5 * 60 * 1000;
+const LIVE_STREAM_MAX_ENTRIES = 256;
+const DIAG_LOG_MAX = 200;
 
 function nonNeg(value) {
 	const n = Number(value);
@@ -199,7 +206,7 @@ export function extractStreamTiming(stream) {
 				touchBlock(t0);
 				touchLast(t0 + dtSum);
 			}
-			const members = rec.chunks || rec.deltas || rec.texts || rec.values || rec.arguments || rec.items;
+			const members = rec.chunks || rec.deltas || rec.texts || rec.reasonings || rec.values || rec.arguments || rec.items;
 			const chars = sumDeltaChars(members);
 			if (rt === 'reasoning-chunks') reasoningChars += chars;
 			else contentChars += chars;
@@ -257,7 +264,8 @@ function estimateReasoningRatio(ev, outputTokens, reasoningTokens, streamInfo) {
 				bodyLen += (typeof rawArgs === 'string' ? rawArgs.length : JSON.stringify(rawArgs).length) + 40;
 			}
 		}
-		if (thinkLen + bodyLen > 0) {
+		// 仅当 blocks 中确实存在思考块时提前返回；若仅剩 text 块（如裁剪/压缩后），继续回退到 streamInfo
+		if (thinkLen > 0 && thinkLen + bodyLen > 0) {
 			const r = Math.max(0, Math.min(100, Math.round((thinkLen / (thinkLen + bodyLen)) * 100)));
 			return { reasoningPct: r, contentPct: 100 - r, hasBreakdown: true };
 		}
@@ -520,7 +528,7 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 		let decodeOutput = currentTurnMeasuredDecodeTokens > 0 ? currentTurnMeasuredDecodeTokens : currentTurnOutput;
 
 		if (isStreaming && live) {
-			// v0.1.9/0.1.10 严格分离 turn 级与 step 级计时：
+			// v0.1.9/0.1.11 严格分离 turn 级与 step 级计时：
 			// - totalMs / e2e 始终锚定整个 turn 的起点（turnStartTs），绝不被后续 step/start 覆盖
 			// - streamMs / streamTokPerSec 仅使用当前正在流式输出的 step（stepFirstTokenTs & stepDeltaChars），绝不混入已结算旧步的 token
 			const turnStartRef = live.turnStartTs || currentTurnStartTs || live.stepStartTs || nowTs;
@@ -613,8 +621,164 @@ function collectSessionSamples(sessionMeta, events, liveStreamState) {
 		lastContextWindow,
 		lastEventTime,
 		latestModel: latestModel || 'unknown',
+		currentTurnOutput,
 		telemetry
 	};
+}
+
+/** 将单会话原始 samples 预聚合为紧凑日×模型切片（每个会话从数百/数千条压缩为 1~5 条） */
+function foldSamplesToCompact(samples) {
+	const map = new Map();
+	for (const s of samples) {
+		const k = `${s.day}|${s.model}|${s.provider}`;
+		let sl = map.get(k);
+		if (!sl) {
+			sl = {
+				date: s.day,
+				model: s.model,
+				provider: s.provider,
+				uncached: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				output: 0,
+				reasoning: 0,
+				requests: 0
+			};
+			map.set(k, sl);
+		}
+		sl.uncached += s.cacheMiss;
+		sl.cacheRead += s.cacheRead;
+		sl.cacheWrite += s.cacheWrite;
+		sl.output += s.output;
+		sl.reasoning += s.reasoning;
+		sl.requests += 1;
+	}
+	return [...map.values()];
+}
+
+/** O(1) 流式遥测叠加：复用已缓存的历史基线，在流式吐字期间无需重扫全部历史事件 */
+function overlayLiveTelemetry(baseRes, live) {
+	if (!live || !live.streaming) return baseRes.telemetry;
+	const nowTs = Date.now();
+	const baseTel = baseRes.telemetry;
+	const turnStartRef = live.turnStartTs || live.stepStartTs || nowTs;
+	const stepStartRef = live.stepStartTs || turnStartRef;
+	const stepFirstTok = live.stepFirstTokenTs || 0;
+	const turnFirstTok = live.turnFirstTokenTs || stepFirstTok;
+	const totalMs = Math.max(0, nowTs - turnStartRef);
+	let ttftMs = 0;
+	if (turnFirstTok > turnStartRef) ttftMs = turnFirstTok - turnStartRef;
+	else if (stepFirstTok > stepStartRef) ttftMs = stepFirstTok - stepStartRef;
+
+	const liveStepTokens = live.stepDeltaChars > 0 ? Math.round(live.stepDeltaChars / 2.8) : 0;
+	let streamMs = 0;
+	if (stepFirstTok > 0 && nowTs > stepFirstTok) {
+		const streamEndRef = (live.lastChunkTs > stepFirstTok && (nowTs - live.lastChunkTs) > 1500)
+			? live.lastChunkTs
+			: nowTs;
+		streamMs = Math.max(0, streamEndRef - stepFirstTok);
+	}
+	const decodeOutput = streamMs >= 200 ? liveStepTokens : 0;
+	const prevTurnOut = baseRes.currentTurnOutput || 0;
+	const effectiveOutput = prevTurnOut + liveStepTokens;
+	const e2eTokPerSec = totalMs >= 50 && effectiveOutput > 0
+		? Math.round((effectiveOutput / (totalMs / 1000)) * 10) / 10
+		: 0;
+	const hasDistinctStream = streamMs >= 50 && (ttftMs > 0 || (totalMs > 0 && Math.abs(totalMs - streamMs) >= 50));
+	const streamTokPerSec = hasDistinctStream && decodeOutput > 0
+		? Math.round((decodeOutput / (streamMs / 1000)) * 10) / 10
+		: 0;
+
+	return {
+		streaming: true,
+		turnIndex: baseTel ? baseTel.turnIndex : 1,
+		turnSteps: baseTel ? baseTel.turnSteps : 0,
+		totalTurns: baseTel ? baseTel.totalTurns : 1,
+		totalCalls: baseTel ? baseTel.totalCalls : baseRes.samples.length,
+		totalSteps: baseTel ? (baseTel.totalSteps || baseTel.totalCalls) : baseRes.samples.length,
+		sessionAvgTokPerSec: baseTel ? (baseTel.sessionAvgTokPerSec || 0) : 0,
+		totalMs: Math.round(totalMs),
+		ttftMs: Math.round(ttftMs),
+		streamMs: Math.round(hasDistinctStream ? streamMs : 0),
+		streamTokPerSec,
+		e2eTokPerSec,
+		turnNetDelta: baseTel ? baseTel.turnNetDelta : liveStepTokens,
+		turnCacheHitPercent: baseTel ? baseTel.turnCacheHitPercent : 0,
+		reasoningPercent: (live.stepDeltaChars || 0) > 0
+			? Math.max(0, Math.min(100, Math.round(((live.stepReasoningChars || 0) / live.stepDeltaChars) * 100)))
+			: (baseTel ? baseTel.reasoningPercent : 0),
+		contentPercent: (live.stepDeltaChars || 0) > 0
+			? (100 - Math.max(0, Math.min(100, Math.round(((live.stepReasoningChars || 0) / live.stepDeltaChars) * 100))))
+			: (baseTel ? baseTel.contentPercent : 100),
+		hasReasoningBreakdown: (live.stepDeltaChars || 0) > 0
+			? ((live.stepReasoningChars || 0) > 0)
+			: (baseTel ? baseTel.hasReasoningBreakdown : false)
+	};
+}
+
+/** 持久化磁盘预聚合缓存路径（支持通过 NCM_FOLD_CACHE_PATH 覆盖以便测试隔离） */
+function resolveFoldCachePath() {
+	if (process.env.NCM_FOLD_CACHE_PATH) return process.env.NCM_FOLD_CACHE_PATH;
+	try {
+		return join(homedir(), '.dsh', 'cache', 'ncm-red-fold-v1.json');
+	} catch {
+		return join(tmpdir(), 'dsh-theme-netease-red-fold-v1.json');
+	}
+}
+
+function cleanupOrphanTmpFiles(filePath) {
+	try {
+		if (!filePath) return;
+		const dir = dirname(filePath);
+		if (!existsSync(dir)) return;
+		const prefix = basename(filePath) + '.tmp.';
+		const names = readdirSync(dir);
+		for (const name of names) {
+			if (name.startsWith(prefix)) {
+				try { unlinkSync(join(dir, name)); } catch {}
+			}
+		}
+	} catch {}
+}
+
+function loadDiskFoldCache(filePath) {
+	cleanupOrphanTmpFiles(filePath);
+	try {
+		if (!filePath || !existsSync(filePath)) return new Map();
+		const raw = JSON.parse(readFileSync(filePath, 'utf8'));
+		if (!raw || raw.v !== 1 || typeof raw.entries !== 'object' || raw.entries === null) return new Map();
+		const map = new Map();
+		for (const [id, entry] of Object.entries(raw.entries)) {
+			if (entry && typeof entry.key === 'string' && Array.isArray(entry.slices)) {
+				map.set(id, entry);
+			}
+		}
+		return map;
+	} catch {
+		return new Map();
+	}
+}
+
+function saveDiskFoldCache(filePath, map) {
+	try {
+		if (!filePath) return;
+		const dir = dirname(filePath);
+		if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+		const entries = {};
+		for (const [id, v] of map.entries()) {
+			// 只持久化磁盘已落盘会话的紧凑预聚合摘要，跳过易变 live:* 条目
+			if (v && typeof v.key === 'string' && v.key.startsWith('rev:')) {
+				entries[id] = { key: v.key, isSubagent: Boolean(v.isSubagent), slices: v.slices };
+			}
+		}
+		const tmp = filePath + '.tmp.' + process.pid;
+		try {
+			writeFileSync(tmp, JSON.stringify({ v: 1, savedAt: Date.now(), entries }), 'utf8');
+			renameSync(tmp, filePath);
+		} catch {
+			try { unlinkSync(tmp); } catch {}
+		}
+	} catch {}
 }
 
 /** 按日历日推进构建精确 N 天桶（彻底免疫夏令时 DST 23h/25h 漂移） */
@@ -673,29 +837,40 @@ export function aggregate(now, allSamples, sessionSummaries, titleMap, totalScan
 		bucket.requests += 1;
 	};
 
-	for (const s of allSamples) {
-		// slices 与 daily365 严格统一为近一年（365 天）口径，daily182 同步精确维护近半年（182 天）桶
-		const dayBucket = daily365Map.get(s.day);
-		if (!dayBucket) continue;
+	const addSlice = (sessionId, isSubagent, slIn) => {
+		const dayKey = slIn.date || slIn.day;
+		const dayBucket = daily365Map.get(dayKey);
+		if (!dayBucket) return;
+		const uncached = slIn.uncached !== void 0 ? slIn.uncached : slIn.cacheMiss;
+		const cacheRead = slIn.cacheRead || 0;
+		const cacheWrite = slIn.cacheWrite || 0;
+		const output = slIn.output || 0;
+		const reasoning = slIn.reasoning || 0;
+		const reqs = slIn.requests !== void 0 ? slIn.requests : 1;
 
-		const input = s.cacheMiss + s.cacheRead + s.cacheWrite;
-		const total = input + s.output;
-		const net = s.cacheMiss + s.output;
-		const weighted = calcWeighted(s.cacheMiss, s.cacheRead, s.cacheWrite, s.output);
+		const input = uncached + cacheRead + cacheWrite;
+		const total = input + output;
+		const net = uncached + output;
+		const weighted = calcWeighted(uncached, cacheRead, cacheWrite, output);
 		allTotalTokens += total;
 
-		addToBucket(dayBucket, s, total, net, weighted);
-		const bucket182 = daily182Map.get(s.day);
-		if (bucket182) addToBucket(bucket182, s, total, net, weighted);
+		const fakeS = { cacheMiss: uncached, cacheRead, cacheWrite, output, reasoning };
+		addToBucket(dayBucket, fakeS, total, net, weighted);
+		dayBucket.requests += (reqs - 1);
+		const bucket182 = daily182Map.get(dayKey);
+		if (bucket182) {
+			addToBucket(bucket182, fakeS, total, net, weighted);
+			bucket182.requests += (reqs - 1);
+		}
 
-		const sk = `${s.day}|${s.model}|${s.provider}`;
+		const sk = `${dayKey}|${slIn.model}|${slIn.provider}`;
 		let sl = sliceMap.get(sk);
 		if (!sl) {
 			sl = {
-				date: s.day,
+				date: dayKey,
 				ts: dayBucket.ts,
-				model: s.model,
-				provider: s.provider,
+				model: slIn.model,
+				provider: slIn.provider,
 				uncached: 0,
 				cacheRead: 0,
 				cacheWrite: 0,
@@ -705,34 +880,23 @@ export function aggregate(now, allSamples, sessionSummaries, titleMap, totalScan
 			};
 			sliceMap.set(sk, sl);
 		}
-		sl.uncached += s.cacheMiss;
-		sl.cacheRead += s.cacheRead;
-		sl.cacheWrite += s.cacheWrite;
-		sl.output += s.output;
-		sl.reasoning += s.reasoning;
-		sl.requests += 1;
+		sl.uncached += uncached;
+		sl.cacheRead += cacheRead;
+		sl.cacheWrite += cacheWrite;
+		sl.output += output;
+		sl.reasoning += reasoning;
+		sl.requests += reqs;
 
-		let sRow = sessionMap.get(s.sessionId);
-		if (!sRow) {
-			const resolvedTitle = (titleMap && titleMap.get(s.sessionId)) || s.sessionTitle || s.sessionId.slice(0, 12);
-			sRow = {
-				id: s.sessionId,
-				title: resolvedTitle,
-				model: s.model,
-				isSubagent: Boolean(s.isSubagent),
-				inputTokens: 0,
-				cacheRead: 0,
-				requests: 0,
-				lastTime: s.time
-			};
-			sessionMap.set(s.sessionId, sRow);
+		if (sessionId && !sessionMap.has(sessionId)) {
+			sessionMap.set(sessionId, { id: sessionId, isSubagent: Boolean(isSubagent) });
 		}
-		sRow.inputTokens += input;
-		sRow.cacheRead += s.cacheRead;
-		sRow.requests += 1;
-		if (s.time >= sRow.lastTime) {
-			sRow.lastTime = s.time;
-			sRow.model = s.model;
+	};
+
+	for (const s of allSamples) {
+		if (s && Array.isArray(s.slices)) {
+			for (const slIn of s.slices) addSlice(s.id, s.isSubagent, slIn);
+		} else if (s) {
+			addSlice(s.sessionId, s.isSubagent, s);
 		}
 	}
 
@@ -861,7 +1025,18 @@ function mountWebStats(webCtx, getConnection) {
 	let invalidated = true;
 	let inflight = null;
 	let listMemo = { at: 0, value: null };
-	const sessionFoldCache = new Map();
+	const foldCachePath = resolveFoldCachePath();
+	const sessionFoldCache = loadDiskFoldCache(foldCachePath);
+	const liveFoldCache = new Map(); // sessionId -> { key, res, summary }
+	let diskSaveTimer = null;
+	const scheduleDiskCacheSave = () => {
+		if (diskSaveTimer !== null) return;
+		diskSaveTimer = setTimeout(() => {
+			diskSaveTimer = null;
+			saveDiskFoldCache(foldCachePath, sessionFoldCache);
+		}, 1200);
+		if (diskSaveTimer && typeof diskSaveTimer.unref === 'function') diskSaveTimer.unref();
+	};
 	// 实时流式遥测追踪器（严格分离 turn 级与 step 级计时，杜绝多步串台与首包虚高）
 	const liveStreamMap = new Map();
 	const pruneStaleStream = (st, nowTs) => {
@@ -889,7 +1064,22 @@ function mountWebStats(webCtx, getConnection) {
 	};
 	let scope = null;
 
+	const diagLogs = [];
+	const diagLog = (level, tag, detail) => {
+		try {
+			diagLogs.push({
+				ts: new Date().toISOString(),
+				level: String(level || 'info'),
+				tag: String(tag || 'core'),
+				detail: typeof detail === 'string' ? detail : JSON.stringify(detail)
+			});
+			if (diagLogs.length > DIAG_LOG_MAX) diagLogs.splice(0, diagLogs.length - DIAG_LOG_MAX);
+		} catch {}
+	};
+	diagLog('info', 'boot', { version: PLUGIN_VERSION, loadedDiskCacheEntries: sessionFoldCache.size });
+
 	const warn = (msg) => {
+		diagLog('warn', 'host', String(msg));
 		try {
 			if (webCtx.logger && typeof webCtx.logger.warn === 'function') webCtx.logger.warn(msg);
 		} catch {}
@@ -1055,9 +1245,11 @@ function mountWebStats(webCtx, getConnection) {
 	};
 
 	const gather = async () => {
-		const samples = [];
-		const summaries = [];
+		const compactSessions = [];
 		const liveMap = new Map();
+		const nowTs = Date.now();
+		const cutoff366d = nowTs - 366 * 86400000;
+		let diskCacheDirty = false;
 
 		try {
 			const live = webCtx.sessions && typeof webCtx.sessions.list === 'function' ? webCtx.sessions.list() : [];
@@ -1097,21 +1289,34 @@ function mountWebStats(webCtx, getConnection) {
 
 		const activeIds = new Set(entries.map((e) => e.id));
 		for (const key of sessionFoldCache.keys()) {
-			if (!activeIds.has(key)) sessionFoldCache.delete(key);
+			if (!activeIds.has(key)) {
+				sessionFoldCache.delete(key);
+				diskCacheDirty = true;
+			}
 		}
 
 		await mapConcurrent(entries, DISK_CONCURRENCY, async (entry) => {
 			try {
 				const liveSession = liveMap.get(entry.id);
 				const st = liveStreamMap.get(entry.id) || null;
+				const h = entry.header || {};
+				const isSubagent = Boolean(h.parentId || h.parentSession || h.parentSessionId || h.origin === 'subagent' || h.kind === 'subagent');
+
+				// P1 优化：若非活跃磁盘会话的 updatedAt 明确早于 366 天前，直接跳过不读盘
+				if (!liveSession) {
+					const updRaw = typeof h.updatedAt === 'string' ? Date.parse(h.updatedAt) : Number(h.updatedAt);
+					if (Number.isFinite(updRaw) && updRaw > 0 && updRaw < cutoff366d) {
+						return;
+					}
+				}
+
 				const cacheKey = liveSession
-					? `live:${liveSession.seq !== void 0 ? liveSession.seq : Date.now()}:${st && st.streaming ? st.deltaChars : 0}`
+					? `live:${liveSession.seq !== void 0 ? liveSession.seq : nowTs}:${st && st.streaming ? (st.stepDeltaChars || 0) : 0}`
 					: `rev:${entry.revision}`;
 
 				const hit = sessionFoldCache.get(entry.id);
-				if (hit && hit.key === cacheKey) {
-					samples.push(...hit.res.samples);
-					summaries.push({ id: hit.meta.id, title: hit.meta.title, ...hit.res });
+				if (hit && hit.key === cacheKey && Array.isArray(hit.slices)) {
+					compactSessions.push({ id: entry.id, isSubagent: hit.isSubagent, slices: hit.slices });
 					return;
 				}
 
@@ -1123,26 +1328,26 @@ function mountWebStats(webCtx, getConnection) {
 					events = await readPersistedEvents(entry.id);
 				}
 
-				const h = entry.header || {};
 				const meta = {
 					id: entry.id,
 					title: h.title || h.name || entry.id.slice(0, 12),
 					model: h.model || '',
 					createdAt: Number(h.createdAt) || 0,
-					isSubagent: Boolean(h.parentId || h.parentSession || h.parentSessionId || h.origin === 'subagent' || h.kind === 'subagent')
+					isSubagent
 				};
 				const res = collectSessionSamples(meta, events, st);
-				sessionFoldCache.set(entry.id, { key: cacheKey, meta, res });
-				samples.push(...res.samples);
-				summaries.push({ id: meta.id, title: meta.title, ...res });
+				const compactSlices = foldSamplesToCompact(res.samples);
+				sessionFoldCache.set(entry.id, { key: cacheKey, isSubagent, slices: compactSlices });
+				if (!liveSession) diskCacheDirty = true;
+				compactSessions.push({ id: entry.id, isSubagent, slices: compactSlices });
 			} catch (error) {
 				warn(`netease-red-theme: summarize ${entry.id} failed: ${String(error)}`);
 			}
 		});
 
-		const query = typeof webCtx.get === 'function' ? webCtx.get('sessionQuery') : null;
-		const titleMap = await readAllTitles(query, entries.map((e) => e.id));
-		return { samples, summaries, titleMap, totalScannedSessions: entries.length };
+		if (diskCacheDirty) scheduleDiskCacheSave();
+		diagLog('info', 'gather', { entries: entries.length, cached: sessionFoldCache.size, diskDirty: diskCacheDirty });
+		return { samples: compactSessions, summaries: [], titleMap: null, totalScannedSessions: entries.length };
 	};
 
 	/** 轻量单会话实时遥测端点（只读目标 sessionId，响应体 < 500B，流式期间毫秒级刷新） */
@@ -1157,30 +1362,69 @@ function mountWebStats(webCtx, getConnection) {
 			targetLive = live.find((s) => s && String(s.id) === sessionId) || null;
 		} catch {}
 
-		let events = [];
-		let header = (targetLive && targetLive.header) || targetLive || {};
-		if (targetLive) {
-			events = typeof targetLive.snapshotEvents === 'function'
-				? targetLive.snapshotEvents()
-				: (Array.isArray(targetLive.events) ? targetLive.events : []);
+		const st = pruneStaleStream(liveStreamMap.get(sessionId) || null, Date.now());
+		const header = (targetLive && targetLive.header) || targetLive || {};
+		const liveKey = targetLive
+			? `live:${targetLive.seq !== void 0 ? targetLive.seq : 'noseq'}`
+			: `disk:${Math.floor(Date.now() / 15000)}`;
+
+		let cachedLive = liveFoldCache.get(sessionId);
+		let res = null;
+		let totals = null;
+
+		if (cachedLive && cachedLive.key === liveKey && (!targetLive || targetLive.seq !== void 0)) {
+			res = cachedLive.res;
+			totals = cachedLive.totals;
 		} else {
-			try {
-				events = await readPersistedEvents(sessionId);
-			} catch {
-				return { enabled: true, config, session: null };
+			let events = [];
+			if (targetLive) {
+				events = typeof targetLive.snapshotEvents === 'function'
+					? targetLive.snapshotEvents()
+					: (Array.isArray(targetLive.events) ? targetLive.events : []);
+			} else {
+				try {
+					events = await readPersistedEvents(sessionId);
+				} catch {
+					return { enabled: true, config, session: null };
+				}
 			}
+			const meta = {
+				id: sessionId,
+				title: header.title || header.name || sessionId.slice(0, 12),
+				model: header.model || '',
+				createdAt: Number(header.createdAt) || 0,
+				isSubagent: Boolean(header.parentId || header.parentSession || header.parentSessionId || header.origin === 'subagent')
+			};
+			// 仅用已落盘/已结算事件计算历史基线，避免把瞬态 streaming 状态固化到基线缓存里
+			res = collectSessionSamples(meta, events, null);
+			let totUncached = 0, totCR = 0, totCW = 0, totOut = 0;
+			for (const s of res.samples) {
+				totUncached += s.cacheMiss;
+				totCR += s.cacheRead;
+				totCW += s.cacheWrite;
+				totOut += s.output;
+			}
+			const totIn = totUncached + totCR + totCW;
+			totals = {
+				totUncached,
+				totCR,
+				totCW,
+				totOut,
+				totAll: totIn + totOut,
+				avgCache: totIn > 0 ? Math.round((totCR / totIn) * 10000) / 100 : 0
+			};
+			if (liveFoldCache.size > 32) {
+				const firstKey = liveFoldCache.keys().next().value;
+				if (firstKey !== void 0) liveFoldCache.delete(firstKey);
+			}
+			liveFoldCache.set(sessionId, { key: liveKey, res, totals });
 		}
 
-		const st = pruneStaleStream(liveStreamMap.get(sessionId) || null, Date.now());
-		const meta = {
-			id: sessionId,
-			title: header.title || header.name || sessionId.slice(0, 12),
-			model: header.model || '',
-			createdAt: Number(header.createdAt) || 0,
-			isSubagent: Boolean(header.parentId || header.parentSession || header.parentSessionId || header.origin === 'subagent')
-		};
-		const res = collectSessionSamples(meta, events, st);
-		if (res.samples.length === 0 && !(st && st.streaming) && !res.telemetry) {
+		// O(1) 叠加实时流式状态（或末次结算追踪器）
+		const effectiveTelemetry = (st && st.streaming)
+			? overlayLiveTelemetry(res, st)
+			: res.telemetry;
+		if (res.samples.length === 0 && !(st && st.streaming) && !effectiveTelemetry) {
 			return {
 				enabled: true,
 				config,
@@ -1196,34 +1440,22 @@ function mountWebStats(webCtx, getConnection) {
 			};
 		}
 
-		let totUncached = 0, totCR = 0, totCW = 0, totOut = 0;
-		for (const s of res.samples) {
-			totUncached += s.cacheMiss;
-			totCR += s.cacheRead;
-			totCW += s.cacheWrite;
-			totOut += s.output;
-		}
-		const totIn = totUncached + totCR + totCW;
-		const totAll = totIn + totOut;
-		// 缓存命中率保留 2 位小数（99.00% 级别）
-		const avgCache = totIn > 0 ? Math.round((totCR / totIn) * 10000) / 100 : 0;
-
 		return {
 			enabled: true,
 			config,
 			session: {
 				id: sessionId,
 				model: res.latestModel,
-				hasUsage: res.samples.length > 0 || Boolean(st && st.streaming) || Boolean(res.telemetry),
+				hasUsage: res.samples.length > 0 || Boolean(st && st.streaming) || Boolean(effectiveTelemetry),
 				contextTokens: res.lastContextInput,
 				contextLimit: res.lastContextWindow || inferContextWindow(res.latestModel),
-				cacheHitPercent: avgCache,
-				totalTokens: totAll,
-				uncachedInputTokens: totUncached,
-				cacheReadTokens: totCR,
-				cacheWriteTokens: totCW,
-				outputTokens: totOut,
-				telemetry: res.telemetry
+				cacheHitPercent: totals.avgCache,
+				totalTokens: totals.totAll,
+				uncachedInputTokens: totals.totUncached,
+				cacheReadTokens: totals.totCR,
+				cacheWriteTokens: totals.totCW,
+				outputTokens: totals.totOut,
+				telemetry: effectiveTelemetry
 			}
 		};
 	};
@@ -1259,9 +1491,19 @@ function mountWebStats(webCtx, getConnection) {
 				};
 				const json = JSON.stringify(payload);
 				let liveDeltaSig = 0;
-				for (const v of liveStreamMap.values()) {
+				for (const [sid, v] of liveStreamMap.entries()) {
 					pruneStaleStream(v, now);
-					if (v.streaming) liveDeltaSig += (v.stepDeltaChars || 0) + 1;
+					const refTs = v.lastChunkTs || v.turnStartTs || v.stepStartTs || 0;
+					if (!v.streaming && (refTs === 0 || now - refTs > LIVE_STREAM_GC_MS)) {
+						liveStreamMap.delete(sid);
+					} else if (v.streaming) {
+						liveDeltaSig += (v.stepDeltaChars || 0) + 1;
+					}
+				}
+				while (liveStreamMap.size > LIVE_STREAM_MAX_ENTRIES) {
+					const oldest = liveStreamMap.keys().next().value;
+					if (oldest === void 0) break;
+					liveStreamMap.delete(oldest);
 				}
 				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${liveDeltaSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}"`;
 				cached = { at: now, payload, json, etag };
@@ -1287,6 +1529,7 @@ function mountWebStats(webCtx, getConnection) {
 					stepStartTs: 0,
 					stepFirstTokenTs: 0,
 					stepDeltaChars: 0,
+					stepReasoningChars: 0,
 					lastChunkTs: 0,
 					lastCompletedTtftMs: 0,
 					lastCompletedStreamMs: 0
@@ -1321,9 +1564,11 @@ function mountWebStats(webCtx, getConnection) {
 				st.stepStartTs = nowTs;
 				st.stepFirstTokenTs = 0;
 				st.stepDeltaChars = 0;
+				st.stepReasoningChars = 0;
 				st.lastChunkTs = nowTs;
 				invalidated = true;
 			} else if (kind === 'chunk') {
+				const wasStreaming = st.streaming;
 				if (!st.streaming) {
 					st.streaming = true;
 					if (!st.turnStartTs) st.turnStartTs = nowTs;
@@ -1331,15 +1576,18 @@ function mountWebStats(webCtx, getConnection) {
 				}
 				const ch = frame.chunk && typeof frame.chunk === 'object' ? frame.chunk : frame;
 				const ct = String(ch.type || '').toLowerCase();
+				const hadFirstTok = Boolean(st.stepFirstTokenTs);
 				if (ct.includes('delta') || ct === 'text' || ct === 'reasoning' || ct === 'thinking' || !ct) {
 					if (!st.stepFirstTokenTs) st.stepFirstTokenTs = nowTs;
 					if (!st.turnFirstTokenTs) st.turnFirstTokenTs = nowTs;
 				}
 				st.lastChunkTs = nowTs;
 				const text = ch.delta || ch.text || ch.reasoning || ch.thinking || ch.argumentsDelta || '';
-				if (typeof text === 'string' && text.length > 0) st.stepDeltaChars += text.length;
-				else st.stepDeltaChars += 4;
-				invalidated = true;
+				const addLen = (typeof text === 'string' && text.length > 0) ? text.length : 4;
+				st.stepDeltaChars += addLen;
+				if (ct.includes('reason') || ct.includes('think')) st.stepReasoningChars += addLen;
+				// 仅在流式启动/首 token 时失效一次，避免逐字高频重扫 440 个会话
+				if (!wasStreaming || !hadFirstTok) invalidated = true;
 			} else if (kind === 'end') {
 				const baseStart = st.stepStartTs || st.turnStartTs;
 				if (baseStart > 0 && st.stepFirstTokenTs > baseStart) {
@@ -1371,6 +1619,7 @@ function mountWebStats(webCtx, getConnection) {
 					st.stepStartTs = nowTs;
 					st.stepFirstTokenTs = 0;
 					st.stepDeltaChars = 0;
+					st.stepReasoningChars = 0;
 					st.lastChunkTs = nowTs;
 					st.lastCompletedTtftMs = 0;
 					st.lastCompletedStreamMs = 0;
@@ -1381,6 +1630,7 @@ function mountWebStats(webCtx, getConnection) {
 					st.stepStartTs = nowTs;
 					st.stepFirstTokenTs = 0;
 					st.stepDeltaChars = 0;
+					st.stepReasoningChars = 0;
 					st.lastChunkTs = nowTs;
 				} else if (type === 'assistant/chunk' || type === 'assistant/delta' || type === 'assistant/thinking' || type === 'llm/first-token') {
 					if (!st.streaming) {
@@ -1391,9 +1641,12 @@ function mountWebStats(webCtx, getConnection) {
 					if (!st.stepFirstTokenTs) st.stepFirstTokenTs = nowTs;
 					if (!st.turnFirstTokenTs) st.turnFirstTokenTs = nowTs;
 					st.lastChunkTs = nowTs;
-					const text = ev && ev.data && (ev.data.delta || ev.data.text || ev.data.content || ev.data.thinking || (ev.data.chunk && (ev.data.chunk.delta || ev.data.chunk.text)));
-					if (typeof text === 'string') st.stepDeltaChars += text.length;
-					else st.stepDeltaChars += 4;
+					const evCh = ev && ev.data && ev.data.chunk && typeof ev.data.chunk === 'object' ? ev.data.chunk : null;
+					const evCt = String((evCh && evCh.type) || '').toLowerCase();
+					const text = ev && ev.data && (ev.data.delta || ev.data.text || ev.data.content || ev.data.thinking || (evCh && (evCh.delta || evCh.text || evCh.reasoning || evCh.thinking)));
+					const addLen = (typeof text === 'string' && text.length > 0) ? text.length : 4;
+					st.stepDeltaChars += addLen;
+					if (type === 'assistant/thinking' || evCt.includes('reason') || evCt.includes('think')) st.stepReasoningChars += addLen;
 				} else if (type === 'assistant/message' || type === 'assistant/attempt') {
 					const baseStart = st.stepStartTs || st.turnStartTs;
 					if (baseStart > 0 && st.stepFirstTokenTs > baseStart) {
@@ -1401,11 +1654,15 @@ function mountWebStats(webCtx, getConnection) {
 						st.lastCompletedStreamMs = Math.max(0, nowTs - st.stepFirstTokenTs);
 					}
 					st.stepDeltaChars = 0;
+					st.stepReasoningChars = 0;
 					st.streaming = false;
 				} else if (type === 'turn/end') {
 					st.streaming = false;
 					st.turnStartTs = 0;
 					st.turnFirstTokenTs = 0;
+				} else if (type === 'session/deleted') {
+					liveStreamMap.delete(sid);
+					liveFoldCache.delete(sid);
 				}
 			}
 
@@ -1426,7 +1683,13 @@ function mountWebStats(webCtx, getConnection) {
 			if (getConfig().statsEnabled) computeSnapshot().catch(() => {});
 		}, 800);
 		if (timer && typeof timer.unref === 'function') timer.unref();
-		return () => clearTimeout(timer);
+		return () => {
+			clearTimeout(timer);
+			if (diskSaveTimer !== null) { clearTimeout(diskSaveTimer); diskSaveTimer = null; }
+			liveStreamMap.clear();
+			liveFoldCache.clear();
+			diagLogs.length = 0;
+		};
 	}, 'netease-red-theme: background warm-up');
 
 	// 路由 1：看板聚合统计（接入 requestRejection 安全围栏）
@@ -1520,6 +1783,48 @@ function mountWebStats(webCtx, getConnection) {
 		}
 	}), 'netease-red-theme: update-check route');
 
+	// 路由 5：诊断日志导出（接入 requestRejection 安全围栏，不含任何对话正文）
+	webCtx.effect(() => webCtx.webServer.register({
+		kind: 'exact',
+		path: '/netease-red/diag',
+		handler: async (req, res) => {
+			try {
+				if (!checkSecurity(req, res)) return;
+				if (req.method !== 'GET' && req.method !== 'HEAD') {
+					res.writeHead(405, { 'content-type': 'application/json; charset=utf-8' });
+					res.end(JSON.stringify({ error: 'method not allowed' }));
+					return;
+				}
+				const payload = {
+					plugin: 'dsh-theme-netease-red',
+					version: PLUGIN_VERSION,
+					exportedAt: new Date().toISOString(),
+					runtime: {
+						node: typeof process !== 'undefined' ? process.version : '',
+						platform: typeof process !== 'undefined' ? process.platform : '',
+						tz: Intl.DateTimeFormat().resolvedOptions().timeZone || ''
+					},
+					config: getConfig(),
+					caches: {
+						sessionFoldCacheSize: sessionFoldCache.size,
+						liveFoldCacheSize: liveFoldCache.size,
+						liveStreamMapSize: liveStreamMap.size,
+						hasSnapshot: cached.payload !== null
+					},
+					logs: diagLogs.slice(-DIAG_LOG_MAX)
+				};
+				res.writeHead(200, {
+					'content-type': 'application/json; charset=utf-8',
+					'cache-control': 'no-store'
+				});
+				res.end(req.method === 'HEAD' ? '' : JSON.stringify(payload, null, 2));
+			} catch (error) {
+				res.writeHead(500, { 'content-type': 'application/json; charset=utf-8' });
+				res.end(JSON.stringify({ error: String(error) }));
+			}
+		}
+	}), 'netease-red-theme: diag route');
+
 	// 路由 4：配置写入（接入 requestRejection 安全围栏）
 	webCtx.effect(() => webCtx.webServer.register({
 		kind: 'exact',
@@ -1557,8 +1862,16 @@ function mountWebStats(webCtx, getConnection) {
 				if (scope && typeof scope.update === 'function') {
 					await scope.update(next);
 				}
-				invalidated = true;
-				cached.payload = null;
+				// 仅当 statsEnabled 状态切换时才重算全量统计；UI 胶囊/更新开关直接热更新缓存，避免 400+ 会话重扫 30s
+				if (current.statsEnabled !== next.statsEnabled) {
+					invalidated = true;
+					cached.payload = null;
+				} else if (cached.payload && typeof cached.payload === 'object') {
+					cached.payload = { ...cached.payload, config: next };
+					cached.json = JSON.stringify(cached.payload);
+					cached.etag = `W/"cfg-${Date.now()}-${next.capsuleEnabled ? 1 : 0}-${next.autoUpdateCheck ? 1 : 0}-${next.mergeSaveTokenPill ? 1 : 0}"`;
+				}
+				diagLog('info', 'config', next);
 				send(200, { ok: true, config: next });
 			} catch (error) {
 				send(500, { error: String(error) });

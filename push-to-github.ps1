@@ -1,6 +1,6 @@
 ﻿param(
     [string]$RemoteUrl = "https://github.com/fsk2142/dsh-theme-netease-red.git",
-    [string]$Tag = "v0.1.10",
+    [string]$Tag = "v0.1.11",
     [switch]$SkipTag
 )
 
