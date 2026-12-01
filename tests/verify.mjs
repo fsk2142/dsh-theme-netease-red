@@ -21,7 +21,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.19', 'package.json version 应为 0.1.19');
+assert.equal(pkg.version, '0.1.20', 'package.json version 应为 0.1.20');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
@@ -644,7 +644,7 @@ rejectReason = null;
 // 诊断日志端点校验：返回版本、缓存大小与有界日志数组，不含敏感内容
 const diagRes = await invokeReq('/netease-red/diag');
 assert.equal(diagRes.status, 200, '/netease-red/diag 应返回 200');
-assert.equal(diagRes.json.version, '0.1.19');
+assert.equal(diagRes.json.version, '0.1.20');
 assert.ok(Array.isArray(diagRes.json.logs) && diagRes.json.logs.length > 0, '/netease-red/diag 应记录启动与聚合诊断日志');
 assert.ok(diagRes.json.caches && typeof diagRes.json.caches.liveStreamMapSize === 'number');
 
@@ -1414,6 +1414,193 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 		exp3.apply(ctx3);
 		assert.ok(eqEl, 'v0.1.17: 应挂载 .ncm-eq-dock');
 		assert.equal(eqEl.style.top, '609px', 'v0.1.17: 输入框上方有插话排队栏(top=640)时，频谱应自动上移至 640-31=609px，不得遮挡排队消息');
+	}
+	// v0.1.20 跨会话严格隔离 + 非聊天页自动隐藏频谱 + 侧栏原生 spinner 兜底识别测试
+	{
+		const docAttrs = new Map();
+		let eqEl = null;
+		const mkRow = (sid, selected, hasSpinner) => {
+			const attrs = new Map([['data-row-key', 'session:' + sid]]);
+			if (selected) attrs.set('aria-selected', 'true');
+			const kids = [];
+			return {
+				className: 'session-row',
+				getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+				setAttribute: (k, val) => attrs.set(k, String(val)),
+				removeAttribute: (k) => attrs.delete(k),
+				appendChild: (c) => kids.push(c),
+				querySelector: (sel) => {
+					if (sel === '.ncm-mini-eq') return kids.find((k) => k.className === 'ncm-mini-eq') || null;
+					if (hasSpinner && sel.includes('_spinner')) return { className: 'ds_spinner' };
+					return null;
+				}
+			};
+		};
+		const idleSelectedRow = mkRow('idle-sess', true, false);
+		const busyOtherRow = mkRow('busy-sess', false, true);
+		let composerPresent = true;
+		const mockCard = {
+			getBoundingClientRect: () => (composerPresent ? { left: 100, width: 600, top: 700, bottom: 800, height: 100 } : { left: 0, width: 0, top: 0, bottom: 0, height: 0 }),
+			closest: () => null,
+			parentElement: null
+		};
+		let loaded4 = null;
+		const sb4 = {
+			window: { __ModuleLoader__: { load: (e) => { loaded4 = e; } }, addEventListener: () => {}, removeEventListener: () => {} },
+			document: {
+				visibilityState: 'visible',
+				documentElement: {
+					setAttribute: (k, val) => docAttrs.set(k, val),
+					removeAttribute: (k) => docAttrs.delete(k)
+				},
+				head: { appendChild: () => {} },
+				body: { appendChild: (el) => { if (el && el.className === 'ncm-eq-dock') eqEl = el; } },
+				createElement: () => ({ className: '', dataset: {}, style: { setProperty: () => {} }, setAttribute: () => {}, appendChild: () => {}, remove: () => {} }),
+				querySelector: (sel) => (sel === '[data-composer-card]' ? (composerPresent ? mockCard : null) : null),
+				querySelectorAll: (sel) => {
+					if (sel.includes('data-row-key^="session:"')) return [idleSelectedRow, busyOtherRow];
+					return [];
+				},
+				addEventListener: () => {}, removeEventListener: () => {}
+			},
+			MutationObserver: class { observe() {} disconnect() {} },
+			localStorage: { getItem: () => null, setItem: () => {} },
+			fetch: async () => ({ ok: false, status: 500, headers: { get: () => '' }, json: async () => ({}) }),
+			setInterval: () => 1, clearInterval: () => {},
+			setTimeout: () => 1, clearTimeout: () => {},
+			CustomEvent: class {}
+		};
+		vm.runInNewContext(clientCode, sb4);
+		const exp4 = loaded4.factory(() => reactMock);
+		const ctx4 = {
+			theme: { overrideTokens: () => () => {} },
+			locale: { register: () => () => {}, bind: () => (k) => k },
+			slots: { inject: (_s, fn) => fn(), register: () => () => {} },
+			inject: (_d, cb) => cb(ctx4),
+			effect: (fn) => fn()
+		};
+		exp4.apply(ctx4);
+		assert.equal(busyOtherRow.getAttribute('data-ncm-now-playing'), '1', 'v0.1.20: 带原生 spinner 的后台运行会话必须显示侧栏 3 柱律动条');
+		assert.equal(idleSelectedRow.getAttribute('data-ncm-now-playing'), null, 'v0.1.20: 空闲的当前选中会话不得显示侧栏 3 柱律动条');
+		assert.equal(docAttrs.get('data-ncm-streaming'), undefined, 'v0.1.20: 仅后台其他会话运行时，当前空闲会话不得触发全局 42 根频谱条');
+		// 切到非聊天页（律动统计/插件/设置，无可见 composer-card）时，eqEl 必须强制 display: none
+		composerPresent = false;
+		exp4.apply(ctx4);
+		assert.equal(eqEl.style.display, 'none', 'v0.1.20: 非聊天页无可见输入框时，42 根频谱条必须隐藏，绝不浮在其他页面之上');
+
+		// v0.1.20 回归：切到非聊天页只做视觉收束，绝不能把「看不见输入框」误判为「生成完成」
+		// （否则会误触发 ncm-settle-pulse 落针动画与完成提示音，而后台生成其实仍在继续）
+		{
+			const attrTrace = [];
+			const settleTrace = [];
+			let audioCalls = 0;
+			class FakeAudioCtx {
+				constructor() { audioCalls++; this.currentTime = 0; this.destination = {}; }
+				createOscillator() { return { type: '', frequency: { setValueAtTime: () => {} }, connect: () => {}, start: () => {}, stop: () => {} }; }
+				createGain() { return { gain: { setValueAtTime: () => {}, exponentialRampToValueAtTime: () => {} }, connect: () => {} }; }
+			}
+			let moCb5 = null;
+			let loaded5 = null;
+			let composerOn5 = true;
+			const selRow5 = {
+				className: 'session-row',
+				getAttribute: (k) => (k === 'data-row-key' ? 'session:cur-v0120' : (k === 'aria-selected' ? 'true' : null)),
+				setAttribute: () => {}, removeAttribute: () => {},
+				appendChild: () => {},
+				querySelector: () => null
+			};
+			const playBtn5 = {
+				className: '',
+				classList: { _s: new Set(), add(c) { this._s.add(c); settleTrace.push(c); }, remove(c) { this._s.delete(c); }, contains(c) { return this._s.has(c); } }
+			};
+			const card5 = {
+				getBoundingClientRect: () => (composerOn5
+					? { left: 100, width: 600, top: 700, bottom: 800, height: 100 }
+					: { left: 0, width: 0, top: 0, bottom: 0, height: 0 }),
+				closest: () => null,
+				parentElement: null
+			};
+			const sb5 = {
+				window: {
+					__ModuleLoader__: { load: (e) => { loaded5 = e; } },
+					addEventListener: () => {}, removeEventListener: () => {},
+					AudioContext: FakeAudioCtx
+				},
+				document: {
+					visibilityState: 'visible',
+					documentElement: {
+						setAttribute: (k, v) => attrTrace.push(['set', k, v]),
+						removeAttribute: (k) => attrTrace.push(['remove', k]),
+						style: { setProperty: () => {} }
+					},
+					head: { appendChild: () => {} },
+					body: { appendChild: () => {} },
+					createElement: () => ({ className: '', dataset: {}, style: { setProperty: () => {} }, setAttribute: () => {}, appendChild: () => {}, remove: () => {} }),
+					createTextNode: (d) => ({ nodeType: 3, nodeValue: d }),
+					querySelector: (sel) => {
+						if (sel === '[data-composer-card]') return composerOn5 ? card5 : null;
+						if (sel === '[data-ncm-play-btn="stop"]') return composerOn5 ? playBtn5 : null;
+						if (sel === '.ncm-capsule-popover') return null;
+						return null;
+					},
+					querySelectorAll: (sel) => {
+						if (sel.includes('data-row-key^="session:"')) return [selRow5];
+						if (sel === '[data-ncm-play-btn]') return [playBtn5];
+						return [];
+					},
+					addEventListener: () => {}, removeEventListener: () => {}
+				},
+				MutationObserver: class { constructor(cb) { moCb5 = cb; } observe() {} disconnect() {} },
+				localStorage: { getItem: () => null, setItem: () => {} },
+				fetch: async () => ({ ok: false, status: 500, headers: { get: () => '' }, json: async () => ({}) }),
+				setInterval: () => 1, clearInterval: () => {},
+				setTimeout: (fn) => setTimeout(fn, 0), clearTimeout: (id) => clearTimeout(id),
+				requestAnimationFrame: (fn) => setTimeout(fn, 0), cancelAnimationFrame: (id) => clearTimeout(id),
+				CustomEvent: class {},
+				Node: class { constructor() { this.nodeType = 1; } },
+				CharacterData: class {},
+				Element: class {}
+			};
+			vm.runInNewContext(clientCode, sb5);
+			const exp5 = loaded5.factory(() => reactMock);
+			const ctx5 = {
+				theme: { overrideTokens: () => () => {} },
+				locale: { register: () => () => {}, bind: () => (k) => k },
+				slots: { inject: (_s, fn) => fn(), register: () => () => {} },
+				inject: (_d, cb) => cb(ctx5),
+				effect: (fn) => fn()
+			};
+			exp5.apply(ctx5);
+
+			const attrRecords5 = [{ type: 'attributes', attributeName: 'data-chat-running', addedNodes: [], removedNodes: [], target: {} }];
+			const waitTick = (ms) => new Promise((r) => setTimeout(r, ms));
+
+			await (async () => {
+				await waitTick(450);
+				attrTrace.length = 0;
+				settleTrace.length = 0;
+				if (moCb5) moCb5(attrRecords5);
+				await waitTick(80);
+
+				assert.ok(attrTrace.some((a) => a[1] === 'data-ncm-streaming'),
+					'v0.1.20 回归: 聊天页且当前会话流式时，必须设置 data-ncm-streaming');
+
+				const audioBefore5 = audioCalls;
+				attrTrace.length = 0;
+				settleTrace.length = 0;
+				composerOn5 = false;
+				await waitTick(450);
+				if (moCb5) moCb5(attrRecords5);
+				await waitTick(80);
+
+				assert.ok(attrTrace.some((a) => a[0] === 'remove' && a[1] === 'data-ncm-streaming'),
+					'v0.1.20 回归: 切到非聊天页必须移除 data-ncm-streaming');
+				assert.equal(settleTrace.filter((c) => c === 'ncm-settle-pulse').length, 0,
+					'v0.1.20 回归: 切到非聊天页不得误触发 ncm-settle-pulse 落针动画（生成其实还在继续）');
+				assert.equal(audioCalls - audioBefore5, 0,
+					'v0.1.20 回归: 切到非聊天页不得误触发完成提示音');
+			})();
+		}
 	}
 
 }

@@ -326,14 +326,17 @@ function positionEqDock(force) {
 		if (!force && !ncmWasStreaming) return;
 		var card = document.querySelector('[data-composer-card]');
 		if (!card || typeof card.getBoundingClientRect !== 'function') {
+			ncmEqDockEl.style.display = 'none';
 			ncmEqLastGeom = '';
 			return;
 		}
 		var rect = card.getBoundingClientRect();
-		if (rect.width < 120 || rect.height < 20) {
+		if (rect.width < 120 || rect.height < 20 || (typeof rect.bottom === 'number' && rect.bottom <= 0)) {
+			ncmEqDockEl.style.display = 'none';
 			ncmEqLastGeom = '';
 			return;
 		}
+		ncmEqDockEl.style.display = '';
 		var l = Math.round(rect.left);
 		var w = Math.round(rect.width);
 		var anchorTop = rect.top;
@@ -771,13 +774,38 @@ function scanNcmDomEnhancements() {
 			}
 		}
 
-		// 4) 标记运行中会话行「正在播放」呼吸红条 + 3 根跳动迷你音轨柱（DOM 运行态与后台活跃会话取并集，多步工具调用不闪烁）
+		// 4) 标记运行中会话行「正在播放」呼吸红条 + 3 根跳动迷你音轨柱；主聊天区 42 根频谱严格仅跟随当前选中会话且仅在聊天页可见
+		var composerCard = typeof document.querySelector === 'function' ? document.querySelector('[data-composer-card]') : null;
+		var hasVisibleComposer = Boolean(composerCard);
+		if (composerCard && typeof composerCard.getBoundingClientRect === 'function') {
+			var cRect = composerCard.getBoundingClientRect();
+			if (!cRect || cRect.width < 120 || cRect.height < 20 || (typeof cRect.bottom === 'number' && cRect.bottom <= 0)) {
+				hasVisibleComposer = false;
+			}
+		}
+		var domActiveNow = false;
+		if (hasVisibleComposer && typeof document.querySelector === 'function') {
+			if (document.querySelector('[data-ncm-play-btn="stop"]')) {
+				domActiveNow = true;
+			} else if (typeof document.querySelectorAll === 'function') {
+				var chatRunEls = document.querySelectorAll('[data-chat-running]');
+				for (var cri = 0; cri < chatRunEls.length; cri++) {
+					var cre = chatRunEls[cri];
+					if (cre && (typeof cre.closest !== 'function' || !cre.closest('[data-row-key]'))) {
+						domActiveNow = true;
+						break;
+					}
+				}
+			}
+		}
 		var runningRows = document.querySelectorAll('[data-row-key^="session:"]');
 		var activeSet = {};
 		for (var ai = 0; ai < ncmActiveSessionIds.length; ai++) activeSet[ncmActiveSessionIds[ai]] = true;
-		var domActiveNow = typeof document.querySelector === 'function' && Boolean(document.querySelector('[data-chat-running], [data-ncm-play-btn="stop"]'));
-		if ((domActiveNow || ncmLiveStreaming) && ncmCurrentSessionId) activeSet[ncmCurrentSessionId] = true;
-		var anyRunning = domActiveNow;
+		if ((domActiveNow || (hasVisibleComposer && ncmLiveStreaming)) && ncmCurrentSessionId) activeSet[ncmCurrentSessionId] = true;
+		var selectedRowRunning = false;
+		var selectedRowFound = false;
+		var selectedRowSid = '';
+		var ROW_RUN_SEL = '[data-chat-running], [data-status="running"], [aria-busy="true"], [role="progressbar"], [class*="_running"], [class*="_spinner"], [class*="spinner" i], [class*="_loading"], [class*="animate-spin"]';
 		for (var ri = 0; ri < runningRows.length; ri++) {
 			var sRow = runningRows[ri];
 			if (!sRow || typeof sRow.getAttribute !== 'function') continue;
@@ -787,12 +815,36 @@ function scanNcmDomEnhancements() {
 			var isRun = Boolean(rowSid && activeSet[rowSid]) ||
 				(domActiveNow && isSelected) ||
 				sRow.getAttribute('data-chat-running') !== null ||
+				sRow.getAttribute('aria-busy') === 'true' ||
 				String(sRow.className || '').indexOf('_running') >= 0 ||
-				(typeof sRow.querySelector === 'function' && Boolean(sRow.querySelector('[data-chat-running], [class*="_running"]')));
-			if (isRun) anyRunning = true;
+				(typeof sRow.querySelector === 'function' && Boolean(sRow.querySelector(ROW_RUN_SEL)));
+			if (isSelected) {
+				selectedRowFound = true;
+				selectedRowSid = rowSid;
+				if (isRun) selectedRowRunning = true;
+			}
 			syncMiniEqOnRow(sRow, isRun);
 		}
-		syncStreamingState(anyRunning, 'dom');
+		if (!hasVisibleComposer) {
+			// 切到非聊天页（律动统计 / 插件 / 设置）时只做「视觉收束」：
+			// 移除全局流式属性让 42 根频谱与音浪静默，并隐藏频谱容器。
+			// 关键：这里吸收掉本次流式态（ncmWasStreaming = false）并同步清零两个来源，
+			// 使「看不见输入框」不会被 syncStreamingState 的结束分支误判为「生成完成」——
+			// 否则切页瞬间会误触发落针动画与完成提示音（后台生成其实还在继续）。
+			ncmDomRunning = false;
+			ncmLiveStreaming = false;
+			ncmWasStreaming = false;
+			try {
+				if (document.documentElement && typeof document.documentElement.removeAttribute === 'function') {
+					document.documentElement.removeAttribute('data-ncm-streaming');
+				}
+			} catch (_) {}
+			positionEqDock(true);
+		} else {
+			var currentSidForCheck = selectedRowSid || ncmCurrentSessionId;
+			var currentRunning = domActiveNow || selectedRowRunning || Boolean(!selectedRowFound && currentSidForCheck && activeSet[currentSidForCheck]);
+			syncStreamingState(currentRunning, 'dom');
+		}
 
 		// 4.5) 将「深度求索中 / 深度探索中」状态文案及流光伪元素属性同步替换为「正在演奏中 ♪」
 		var deepNodes = document.querySelectorAll('[data-chat-running], [class*="_deepDiving"], [class*="_shimmer"], [class*="_thinking"], [class*="_status"]');
@@ -1296,7 +1348,7 @@ function downloadVinylReportCard(summary) {
 		var maxH = 1;
 		for (var hi = 0; hi < 24; hi++) if (hourlyTokens[hi] > maxH) maxH = hourlyTokens[hi];
 		var dateStamp = (summary && summary.todayKey) || new Date().toISOString().slice(0, 10);
-		var versionStr = (summary && summary.version) || '0.1.19';
+		var versionStr = (summary && summary.version) || '0.1.20';
 
 		var canvas = typeof document.createElement === 'function' ? document.createElement('canvas') : null;
 		var ctx2d = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
@@ -1982,7 +2034,7 @@ function NetEaseStatsSectionInner(props) {
 			onClick: function () {
 				var hInfo = (data && data.hourly) || {};
 				downloadVinylReportCard({
-					version: (data && data.version) || '0.1.19',
+					version: (data && data.version) || '0.1.20',
 					todayKey: todayKey,
 					topModel: groupRows.length > 0 ? groupRows[0].key : '—',
 					weightedText: fmtMetric(mainVal, metric),
@@ -2139,7 +2191,7 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.19')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.20')),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error
@@ -2390,6 +2442,9 @@ function ComposerTelemetryPillInner(props) {
 		var timer = null;
 		// 仅在 sessionId 变化时清空旧会话显示，绝不因流式状态变化反复清空或重跑 effect
 		ncmCurrentSessionId = sessionId;
+		syncStreamingState(false);
+		scanNcmDomEnhancements();
+		var switchHealTimer = setTimeout(function () { if (alive) scanNcmDomEnhancements(); }, 120);
 		setLiveResp(null);
 		var pull = function () {
 			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
@@ -2401,12 +2456,13 @@ function ComposerTelemetryPillInner(props) {
 					syncThemeAppearance(json.config.appearance);
 				}
 				var streaming = Boolean(json.session && json.session.telemetry && json.session.telemetry.streaming);
-				syncStreamingState(streaming, 'live');
+				var hasComposerNow = typeof document !== 'undefined' && typeof document.querySelector === 'function' && Boolean(document.querySelector('[data-composer-card]'));
+				syncStreamingState(hasComposerNow && streaming, 'live');
 				if (Array.isArray(json.activeSessionIds)) {
 					var prevKey = ncmActiveSessionIds.join(',');
 					var nextKey = json.activeSessionIds.join(',');
-					if (nextKey !== prevKey) {
-						ncmActiveSessionIds = json.activeSessionIds;
+					ncmActiveSessionIds = json.activeSessionIds;
+					if (nextKey !== prevKey || ncmActiveSessionIds.length > 0) {
 						scanNcmDomEnhancements();
 					}
 				}
@@ -2432,6 +2488,7 @@ function ComposerTelemetryPillInner(props) {
 		if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis);
 		return function () {
 			alive = false;
+			clearTimeout(switchHealTimer);
 			if (timer !== null) clearInterval(timer);
 			if (typeof window !== 'undefined') window.removeEventListener('ncm-stats-config-changed', onCfg);
 			if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis);
