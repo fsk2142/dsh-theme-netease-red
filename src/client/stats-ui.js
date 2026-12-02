@@ -1,1197 +1,6 @@
 /*
- * dsh-theme-netease-red — 客户端船板风「Token 消耗分析」看板 + 底栏实时遥测胶囊 (v0.1.7 修复版)
- *
- * 修复清单：
- * - 底栏胶囊改走轻量 `/netease-red/live`（按 sessionId 精确查询，不回退到旧会话，流式期间每 1.5s 实时刷新）
- * - 修复「隐藏胶囊」同时隐藏 save-token 原生胶囊的问题（shouldHide = mergeSaveTokenPill && capsuleEnabled）
- * - 弹卡与胶囊文案全部纳入 LOCALE_ZH / LOCALE_EN 双语字典
- * - 仅在 ETag 变化时写入 localStorage，避免每次轮询同步写盘
+ * dsh-theme-netease-red — 律动统计看板、热力图、趋势图、黑胶报告卡、SVG 图标与客户端装配入口
  */
-
-var _rawReact = require('react');
-var react = (_rawReact && typeof _rawReact.createElement === 'function')
-	? _rawReact
-	: ((_rawReact && _rawReact.default) || _rawReact);
-
-var PLUGIN_ID = 'dsh-theme-netease-red';
-var NS = 'netease-red-theme';
-var STORAGE_KEY = 'ncm_red_stats_cache_v3';
-
-var LOCALE_ZH = {
-	nav: '律动统计',
-	title: '律动统计',
-	desc: '基于近半年 / 一年本机 DSH 日志生成的云村律动报告（默认主指标：加权等效，点击日历与曲目可联动点播筛选）',
-	refresh: '刷新',
-	hideCapsule: '全合一胶囊：开',
-	showCapsule: '全合一胶囊：关',
-	enableStats: '启用统计',
-	disableStats: '停用统计',
-	exportCsv: '导出 CSV',
-	exportDiag: '导出日志',
-	loading: '正在归因本地会话日志…',
-	error: '统计加载失败',
-	disabledMsg: 'Token 统计已暂停（网易云红主题仍正常生效）。点击右上角「启用统计」可随时恢复。',
-	mWeighted: '加权律动',
-	mTotal: '总音符',
-	mNet: '新谱音符',
-	mCalls: '演奏次数',
-	wToday: '今日',
-	w7d: '7天',
-	w30d: '30天',
-	w90d: '90天',
-	wHalfYear: '半年',
-	wYear: '一年',
-	filterPrefix: '当前点播筛选：',
-	filterEmpty: '暂无筛选条件（点击下方律动日历或曲目行即可联动过滤）',
-	clearFilter: '清除筛选',
-	kpiMainWeighted: '加权等效律动（主指标）',
-	kpiMainTotal: '总音符消耗',
-	kpiMainNet: '新谱音符（新谱+输出）',
-	kpiMainCalls: '曲目演奏次数',
-	kpiHitRate: '平均旋律复用率',
-	kpiActive: '创作天数 & 单日峰值',
-	kpiScope: '专辑收录范围',
-	secDaily: '每日律动日历',
-	secDailyHint: '悬停查看单日创作记录，点击任意日期格子可联动过滤下方曲目',
-	tabGrid: '律动热力图',
-	tabTrend: '近14日音浪',
-	secModel: '按曲目统计',
-	secModelHint: '演奏次数 / 复用率 / 消耗量 / 占比 / 唱片公司（点击任意行可联动过滤）',
-	tabModels: '具体曲目',
-	tabProviders: '唱片公司',
-	noData: '当前筛选条件下暂无已记录的 Token 消耗数据',
-	autoUpdateOn: '自动检查更新：开',
-	autoUpdateOff: '自动检查更新：关',
-	checkUpdateNow: '检查更新',
-	checkingUpdate: '检查中…',
-	latestLabel: '已是最新',
-	newVersionLabel: '发现新版本',
-	copyTgz: '复制桌面更新链接',
-	copyCli: '复制 Web 更新命令',
-	copied: '已复制',
-	mergeStOn: '收纳 Token Saver：开',
-	mergeStOff: '收纳 Token Saver：关',
-	// 弹卡与底栏胶囊双语文案
-	popCurrentTurn: '当前轮次',
-	popTurnMeta: '第{turn}轮  总{steps}步  共耗时{sec}',
-	popWaitingTurn: '等待首次用量',
-	popStreamingBadge: '生成中',
-	popSpeed: '生成速度',
-	popStreamSpeed: '流式',
-	popE2eSpeed: '端到端',
-	popLatency: '响应耗时',
-	popStreamDur: '流式',
-	popTotalDur: '总计',
-	popNetDelta: '本轮净增',
-	popCacheRate: '缓存率',
-	popOutputRatio: '输出比例',
-	popReasoning: '思考链',
-	popContent: '正文/工具',
-	popSaverEngine: '省 Token 引擎',
-	popSavedText: '已节省 ~{n} tok',
-	popCompressedText: '压缩 {n} 次',
-	popSessionTotal: '会话总计',
-	popTurnsCalls: '{turns} 轮 / {calls} 步',
-	popAvgCache: '全轮次平均缓存',
-	pillCache: '缓存',
-	pillSaved: '省',
-	pillWaiting: '等待首次用量',
-	pillTitle: '全合一实时遥测（悬停查看本轮与会话 Token 明细，点击固定）',
-	pillTurnsSteps: '{turns}轮 {steps}步',
-	pillAvgSpeed: '均 {v} tok/s',
-	popTokenUsage: 'Token 用量',
-	popCacheHit: '缓存命中',
-	popUncachedIn: '未缓存输入',
-	popCacheRead: '缓存读取',
-	popOutputTok: '输出',
-	popSessionAvgSpeed: '均速 {v}',
-	streakBadge: '连续创作 {n} 天 ♪',
-	updateHintBanner: '♪ 发现新版本 v{ver} — 请前往左侧「插件 → dsh-theme-netease-red」详情页查看并更新',
-	cfgStatsLabel: '启用律动统计与实时遥测',
-	cfgStatsDesc: '关闭后仅保留网易云红主题皮肤，暂停会话日志归因与底栏胶囊',
-	cfgPillLabel: '全合一底栏胶囊（自动收纳官方胶囊与 Token Saver）',
-	cfgPillDesc: '开启时单条显示全部指标并收起官方 3 枚胶囊与 Token Saver；关闭时全部恢复',
-	cfgUpdLabel: '自动检测新版本提示',
-	cfgUpdDesc: '在律动统计页顶部提示 GitHub 新版本，具体更新请在下方「版本」区操作',
-	cfgDiagLabel: '导出本地诊断日志',
-	cfgDiagDesc: '仅含缓存计数与错误日志，不含任何对话内容',
-	glossaryTitle: '云村律动术语对照',
-	glossaryBtnTitle: '悬停查看音乐名词与原始技术指标对照',
-	gearBtnTitle: '前往插件设置页（配置胶囊与版本更新）',
-	cfgUpdateRowLabel: '版本检测与快捷更新',
-	cfgDownloadTgz: '下载最新 .tgz',
-	exportReportCard: '生成黑胶报告卡',
-	secHourly: '24 小时昼夜律动',
-	secHourlyHint: '按本地小时统计全量创作音符与演奏次数，标出黄金主歌时段与深夜档',
-	peakHourBadge: '黄金主歌时段 {h}:00',
-	nightShareBadge: '深夜档 (22-04时) 占比 {p}%',
-	cfgAppearanceLabel: '外观主题',
-	cfgAppearanceDesc: '在经典云村红白与黑胶暗夜皮肤之间切换，或跟随系统深浅色',
-	themeLight: '经典红白',
-	themeDark: '黑胶暗夜',
-	themeAuto: '跟随系统',
-	cfgSoundLabel: '完成提示音（纯 Web Audio 合成）',
-	cfgSoundDesc: '默认关闭；开启后每轮演奏完成时轻响一声柔和双音（零音频文件）',
-	soundTest: '试听',
-	pillDiscFullHint: ' · 即将唱完，建议切碟（新会话）'
-};
-
-var LOCALE_EN = {
-	nav: 'Rhythm Stats',
-	title: 'Rhythm Stats',
-	desc: 'Local 6-month / 1-year incremental attribution from DSH logs (default: Weighted Equivalent).',
-	refresh: 'Refresh',
-	hideCapsule: 'Unified Pill: ON',
-	showCapsule: 'Unified Pill: OFF',
-	enableStats: 'Enable',
-	disableStats: 'Pause',
-	exportCsv: 'CSV',
-	exportDiag: 'Export Logs',
-	loading: 'Aggregating local session logs…',
-	error: 'Failed to load',
-	disabledMsg: 'Token stats paused (NetEase Red theme remains active).',
-	mWeighted: 'Weighted',
-	mTotal: 'Total Notes',
-	mNet: 'New Notes',
-	mCalls: 'Plays',
-	wToday: 'Today',
-	w7d: '7d',
-	w30d: '30d',
-	w90d: '90d',
-	wHalfYear: '6m',
-	wYear: '1y',
-	filterPrefix: 'Active filter: ',
-	filterEmpty: 'None (click any heatmap day or model row below to cross-filter)',
-	clearFilter: 'Clear',
-	kpiMainWeighted: 'Weighted Equivalent',
-	kpiMainTotal: 'Total Tokens',
-	kpiMainNet: 'Net New Tokens',
-	kpiMainCalls: 'Model Requests',
-	kpiHitRate: 'Avg Cache Hit Rate',
-	kpiActive: 'Active Days & Peak',
-	kpiScope: 'Attribution Scope',
-	secDaily: 'Daily Usage Log',
-	secDailyHint: 'Hover for details; click any day cell to cross-filter models below',
-	tabGrid: 'Rhythm Grid',
-	tabTrend: '14-Day Trend',
-	secModel: 'Usage by Model',
-	secModelHint: 'Calls / Cache hit / Volume / Share / Provider (click row to filter)',
-	tabModels: 'Models',
-	tabProviders: 'Providers',
-	noData: 'No token usage records in current filter',
-	autoUpdateOn: 'Auto-update: ON',
-	autoUpdateOff: 'Auto-update: OFF',
-	checkUpdateNow: 'Check Updates',
-	checkingUpdate: 'Checking…',
-	latestLabel: 'Up to date',
-	newVersionLabel: 'New version',
-	copyTgz: 'Copy Desktop URL',
-	copyCli: 'Copy Web CLI',
-	copied: 'Copied',
-	mergeStOn: 'Merge Token Saver: ON',
-	mergeStOff: 'Merge Token Saver: OFF',
-	popCurrentTurn: 'Current Turn',
-	popTurnMeta: 'Turn {turn}  {steps} steps  {sec}',
-	popWaitingTurn: 'Waiting for first usage',
-	popStreamingBadge: 'Streaming',
-	popSpeed: 'Speed',
-	popStreamSpeed: 'Stream',
-	popE2eSpeed: 'E2E',
-	popLatency: 'Latency',
-	popStreamDur: 'Stream',
-	popTotalDur: 'Total',
-	popNetDelta: 'Turn Delta',
-	popCacheRate: 'Cache',
-	popOutputRatio: 'Output Split',
-	popReasoning: 'Thinking',
-	popContent: 'Text/Tools',
-	popSaverEngine: 'Token Saver',
-	popSavedText: 'Saved ~{n} tok',
-	popCompressedText: '{n} compressed',
-	popSessionTotal: 'Session Total',
-	popTurnsCalls: '{turns}T / {calls}S',
-	popAvgCache: 'Avg cache',
-	pillCache: 'Cache',
-	pillSaved: 'Saved',
-	pillWaiting: 'Waiting…',
-	pillTitle: 'Unified live telemetry (hover for turn & session token details, click to pin)',
-	pillTurnsSteps: '{turns}T {steps}S',
-	pillAvgSpeed: 'avg {v} tok/s',
-	popTokenUsage: 'Token Usage',
-	popCacheHit: 'Cache Hit',
-	popUncachedIn: 'Uncached Input',
-	popCacheRead: 'Cache Read',
-	popOutputTok: 'Output',
-	popSessionAvgSpeed: 'avg {v}',
-	streakBadge: '{n}d streak ♪',
-	updateHintBanner: '♪ New version v{ver} available — open Plugins → dsh-theme-netease-red to update',
-	cfgStatsLabel: 'Enable Rhythm Stats & Live Telemetry',
-	cfgStatsDesc: 'Pause local attribution and capsule while keeping the NetEase Red theme',
-	cfgPillLabel: 'Unified Bottom Pill (Absorb Official Pills & Token Saver)',
-	cfgPillDesc: 'Show one unified pill when ON; restore all native pills when OFF',
-	cfgUpdLabel: 'Auto-check for Updates',
-	cfgUpdDesc: 'Show a subtle banner in Rhythm Stats when a newer release is available',
-	cfgDiagLabel: 'Export Diagnostic Log',
-	cfgDiagDesc: 'Operational counters & errors only; never includes chat content',
-	glossaryTitle: 'Rhythm Glossary',
-	glossaryBtnTitle: 'Hover to see music metaphors vs original technical terms',
-	gearBtnTitle: 'Open Plugin Settings & Updates',
-	cfgUpdateRowLabel: 'Version Check & Quick Update',
-	cfgDownloadTgz: 'Download .tgz',
-	exportReportCard: 'Vinyl Report Card',
-	secHourly: '24-Hour Rhythm',
-	secHourlyHint: 'Local hourly distribution of notes and plays, highlighting peak & late-night hours',
-	peakHourBadge: 'Peak Hour {h}:00',
-	nightShareBadge: 'Late-night (22-04h) {p}%',
-	cfgAppearanceLabel: 'Appearance',
-	cfgAppearanceDesc: 'Switch between Classic Red-White, Dark Vinyl, or Follow System',
-	themeLight: 'Classic Light',
-	themeDark: 'Dark Vinyl',
-	themeAuto: 'Auto',
-	cfgSoundLabel: 'Completion Chime (Web Audio)',
-	cfgSoundDesc: 'Off by default; plays a soft synthesized 2-note chime when a turn completes',
-	soundTest: 'Test',
-	pillDiscFullHint: ' · Almost full, consider starting a new session'
-};
-
-function fmtTpl(tpl, vars) {
-	var out = String(tpl || '');
-	if (!vars) return out;
-	for (var k in vars) {
-		if (Object.prototype.hasOwnProperty.call(vars, k)) {
-			out = out.split('{' + k + '}').join(String(vars[k]));
-		}
-	}
-	return out;
-}
-
-function readLocalCache() {
-	try {
-		if (typeof localStorage === 'undefined') return null;
-		if (typeof localStorage.removeItem === 'function') {
-			localStorage.removeItem('ncm_red_stats_cache_v1');
-			localStorage.removeItem('ncm_red_stats_cache_v2');
-		}
-		var raw = localStorage.getItem(STORAGE_KEY);
-		if (!raw) return null;
-		var parsed = JSON.parse(raw);
-		if (parsed && typeof parsed === 'object' && Array.isArray(parsed.daily182) && Array.isArray(parsed.slices)) return parsed;
-	} catch (_) {}
-	return null;
-}
-
-var lastWrittenEtag = '';
-function writeLocalCache(payload, etag) {
-	try {
-		if (typeof localStorage === 'undefined' || !payload) return;
-		if (etag && etag === lastWrittenEtag) return;
-		lastWrittenEtag = etag || String(payload.generatedAt || '');
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
-	} catch (_) {}
-}
-
-/** 修复 P0-4：只有「收纳开关开启」且「本插件胶囊可见」时才隐藏 save-token 原生胶囊 */
-function computeShouldHideSaveToken(cfg) {
-	if (!cfg) return true;
-	return cfg.mergeSaveTokenPill !== false && cfg.capsuleEnabled !== false && cfg.statsEnabled !== false;
-}
-
-function syncSaveTokenStrip(hide) {
-	try {
-		if (typeof document === 'undefined' || !document.documentElement) return;
-		if (hide) document.documentElement.setAttribute('data-ncm-hide-st-strip', '1');
-		else document.documentElement.removeAttribute('data-ncm-hide-st-strip');
-	} catch (_) {}
-}
-
-function computeShouldHideOfficialCtx(cfg) {
-	if (!cfg) return true;
-	return cfg.capsuleEnabled !== false && cfg.statsEnabled !== false;
-}
-
-function syncOfficialContextPill(hide) {
-	try {
-		if (typeof document === 'undefined' || !document.documentElement) return;
-		if (hide) document.documentElement.setAttribute('data-ncm-hide-official-ctx', '1');
-		else document.documentElement.removeAttribute('data-ncm-hide-official-ctx');
-	} catch (_) {}
-}
-
-var ncmEqDockEl = null;
-var ncmEqLastGeom = '';
-
-function positionEqDock(force) {
-	try {
-		if (!ncmEqDockEl || typeof document === 'undefined' || typeof document.querySelector !== 'function') return;
-		if (!force && !ncmWasStreaming) return;
-		var card = document.querySelector('[data-composer-card]');
-		if (!card || typeof card.getBoundingClientRect !== 'function') {
-			ncmEqDockEl.style.display = 'none';
-			ncmEqLastGeom = '';
-			return;
-		}
-		var rect = card.getBoundingClientRect();
-		if (rect.width < 120 || rect.height < 20 || (typeof rect.bottom === 'number' && rect.bottom <= 0)) {
-			ncmEqDockEl.style.display = 'none';
-			ncmEqLastGeom = '';
-			return;
-		}
-		ncmEqDockEl.style.display = '';
-		var l = Math.round(rect.left);
-		var w = Math.round(rect.width);
-		var anchorTop = rect.top;
-		var containers = [];
-		var seat = typeof card.closest === 'function' ? card.closest('[data-composer-seat]') : null;
-		if (seat) containers.push(seat);
-		if (card.parentElement && card.parentElement !== seat) containers.push(card.parentElement);
-		for (var ci = 0; ci < containers.length; ci++) {
-			var cNode = containers[ci];
-			if (!cNode || !cNode.children) continue;
-			for (var si = 0; si < cNode.children.length; si++) {
-				var sib = cNode.children[si];
-				if (!sib || sib === card || typeof sib.getBoundingClientRect !== 'function') continue;
-				if (typeof sib.contains === 'function' && sib.contains(card)) continue;
-				var sibCls = String(sib.className || '');
-				if (sibCls.indexOf('ncm-capsule-popover') >= 0 || sibCls.indexOf('ncm-dock-wrap') >= 0 || sibCls.indexOf('ncm-eq-dock') >= 0) continue;
-				if (typeof sib.getAttribute === 'function' && sib.getAttribute('data-plugin') === PLUGIN_ID) continue;
-				var sr = sib.getBoundingClientRect();
-				if (sr && sr.width >= 80 && sr.height >= 16 && sr.bottom <= rect.top + 16 && sr.top < anchorTop && (rect.top - sr.top) <= 280) {
-					anchorTop = sr.top;
-				}
-			}
-		}
-		var top = Math.max(4, Math.round(anchorTop - 31));
-		var popOpen = Boolean(document.querySelector('.ncm-capsule-popover'));
-		var geom = l + ',' + w + ',' + top + ',' + (popOpen ? '1' : '0');
-		if (geom === ncmEqLastGeom) return;
-		ncmEqLastGeom = geom;
-		ncmEqDockEl.style.left = l + 'px';
-		ncmEqDockEl.style.width = w + 'px';
-		ncmEqDockEl.style.top = top + 'px';
-		ncmEqDockEl.style.opacity = popOpen ? '0' : '';
-	} catch (_) {}
-}
-
-function mountEqDock() {
-	try {
-		if (typeof document === 'undefined' || !document.body) return function () {};
-		var el = document.createElement('div');
-		el.className = 'ncm-eq-dock';
-		el.setAttribute('data-plugin', PLUGIN_ID);
-		el.setAttribute('aria-hidden', 'true');
-		// 42 根居中紧凑排列、由中间向两侧对称发散的云村红跳动频谱条（宇宙终极答案 42）
-		var barCount = 42;
-		var mid = (barCount - 1) / 2;
-		for (var i = 0; i < barCount; i++) {
-			var bar = document.createElement('span');
-			bar.className = 'ncm-eq-col';
-			var dist = Math.abs(i - mid) / mid; // 0(中心) -> 1(两侧边缘)
-			var peakPct = Math.round(100 - dist * 56) + '%';
-			var dur = (0.68 + dist * 0.28 + ((i * 7) % 3) * 0.06).toFixed(2) + 's';
-			var del = (dist * 0.62 + ((i * 5) % 4) * 0.04).toFixed(2) + 's';
-			if (bar.style && typeof bar.style.setProperty === 'function') {
-				bar.style.setProperty('--ncm-eq-h', peakPct);
-				bar.style.setProperty('--ncm-eq-dur', dur);
-				bar.style.setProperty('--ncm-eq-del', del);
-			}
-			el.appendChild(bar);
-		}
-		document.body.appendChild(el);
-		ncmEqDockEl = el;
-		ncmEqLastGeom = '';
-		positionEqDock(true);
-		var resizeRaf = 0;
-		var onResize = function () {
-			if (!ncmWasStreaming) return;
-			if (resizeRaf) return;
-			var sched = (typeof requestAnimationFrame === 'function') ? requestAnimationFrame : function (fn) { return setTimeout(fn, 16); };
-			resizeRaf = sched(function () {
-				resizeRaf = 0;
-				positionEqDock(true);
-			});
-		};
-		if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-			window.addEventListener('resize', onResize, { passive: true });
-		}
-		return function () {
-			if (resizeRaf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(resizeRaf);
-			resizeRaf = 0;
-			if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-				window.removeEventListener('resize', onResize);
-			}
-			try { el.remove(); } catch (_) {}
-			if (ncmEqDockEl === el) ncmEqDockEl = null;
-			ncmEqLastGeom = '';
-		};
-	} catch (_) {
-		return function () {};
-	}
-}
-
-var ncmWasStreaming = false;
-var ncmDomRunning = false;
-var ncmLiveStreaming = false;
-var ncmCurrentSessionId = '';
-var ncmSoundEnabled = false;
-var ncmActiveSessionIds = [];
-var ncmCurrentAppearance = 'auto';
-var ncmMediaQueryCleanup = null;
-
-function applyResolvedAppearance(mode) {
-	try {
-		if (typeof document === 'undefined' || !document.documentElement) return;
-		if (mode === 'dark') {
-			document.documentElement.setAttribute('data-ncm-theme', 'dark');
-		} else {
-			// auto 模式交由宿主主题引擎 dual 令牌原生控制浅/暗色，不与宿主暗色模式打架
-			document.documentElement.removeAttribute('data-ncm-theme');
-		}
-	} catch (_) {}
-}
-
-function syncThemeAppearance(appearance) {
-	try {
-		var mode = (appearance === 'light' || appearance === 'dark') ? appearance : 'auto';
-		ncmCurrentAppearance = mode;
-		if (ncmMediaQueryCleanup) {
-			try { ncmMediaQueryCleanup(); } catch (_) {}
-			ncmMediaQueryCleanup = null;
-		}
-		applyResolvedAppearance(mode);
-		if (mode === 'auto' && typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
-			var mq = window.matchMedia('(prefers-color-scheme: dark)');
-			var onChange = function () { applyResolvedAppearance('auto'); };
-			if (mq && typeof mq.addEventListener === 'function') {
-				mq.addEventListener('change', onChange);
-				ncmMediaQueryCleanup = function () { mq.removeEventListener('change', onChange); };
-			}
-		}
-	} catch (_) {}
-}
-
-function playNcmCompletionChime() {
-	try {
-		if (typeof window === 'undefined') return false;
-		var AudioCtx = window.AudioContext || window.webkitAudioContext;
-		if (typeof AudioCtx !== 'function') return false;
-		var ac = new AudioCtx();
-		var now = ac.currentTime;
-		var notes = [523.25, 783.99]; // C5 -> G5 柔和双音
-		for (var i = 0; i < notes.length; i++) {
-			var osc = ac.createOscillator();
-			var gain = ac.createGain();
-			osc.type = 'sine';
-			osc.frequency.setValueAtTime(notes[i], now + i * 0.11);
-			gain.gain.setValueAtTime(0.0001, now + i * 0.11);
-			gain.gain.exponentialRampToValueAtTime(0.055, now + i * 0.11 + 0.025);
-			gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.11 + 0.22);
-			osc.connect(gain);
-			gain.connect(ac.destination);
-			osc.start(now + i * 0.11);
-			osc.stop(now + i * 0.11 + 0.24);
-		}
-		if (typeof ac.close === 'function') {
-			setTimeout(function () { try { ac.close(); } catch (_) {} }, 500);
-		}
-		return true;
-	} catch (_) {
-		return false;
-	}
-}
-
-function triggerSettlePulse() {
-	try {
-		if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
-		var btns = document.querySelectorAll('[data-ncm-play-btn]');
-		for (var i = 0; i < btns.length; i++) {
-			var b = btns[i];
-			if (!b || !b.classList) continue;
-			b.classList.remove('ncm-settle-pulse');
-			b.classList.add('ncm-settle-pulse');
-			(function (btn) {
-				setTimeout(function () { try { btn.classList.remove('ncm-settle-pulse'); } catch (_) {} }, 420);
-			})(b);
-		}
-	} catch (_) {}
-}
-
-function syncMiniEqOnRow(row, active) {
-	try {
-		if (!row || typeof row.querySelector !== 'function') return;
-		var existing = row.querySelector('.ncm-mini-eq');
-		if (active) {
-			if (row.getAttribute && row.getAttribute('data-ncm-now-playing') !== '1') {
-				row.setAttribute('data-ncm-now-playing', '1');
-			}
-			if (!existing && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof row.appendChild === 'function') {
-				var eq = document.createElement('span');
-				eq.className = 'ncm-mini-eq';
-				eq.setAttribute('data-plugin', PLUGIN_ID);
-				eq.setAttribute('aria-hidden', 'true');
-				for (var k = 0; k < 3; k++) {
-					eq.appendChild(document.createElement('span'));
-				}
-				row.appendChild(eq);
-			}
-		} else {
-			if (row.getAttribute && row.getAttribute('data-ncm-now-playing') === '1') {
-				row.removeAttribute('data-ncm-now-playing');
-			}
-			if (existing && typeof existing.remove === 'function') existing.remove();
-		}
-	} catch (_) {}
-}
-
-function cleanupAllMiniEq() {
-	try {
-		if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
-		var eqs = document.querySelectorAll('.ncm-mini-eq');
-		for (var i = 0; i < eqs.length; i++) {
-			if (eqs[i] && typeof eqs[i].remove === 'function') eqs[i].remove();
-		}
-		var rows = document.querySelectorAll('[data-ncm-now-playing="1"]');
-		for (var j = 0; j < rows.length; j++) {
-			if (rows[j] && typeof rows[j].removeAttribute === 'function') rows[j].removeAttribute('data-ncm-now-playing');
-		}
-	} catch (_) {}
-}
-
-function syncStreamingState(isStreaming, source) {
-	try {
-		if (typeof document === 'undefined' || !document.documentElement) return;
-		if (source === 'dom') {
-			ncmDomRunning = Boolean(isStreaming);
-		} else if (source === 'live') {
-			ncmLiveStreaming = Boolean(isStreaming);
-		} else {
-			ncmDomRunning = Boolean(isStreaming);
-			ncmLiveStreaming = Boolean(isStreaming);
-		}
-		var next = Boolean(ncmDomRunning || ncmLiveStreaming);
-		if (ncmWasStreaming && !next) {
-			triggerSettlePulse();
-			if (ncmSoundEnabled) playNcmCompletionChime();
-		}
-		ncmWasStreaming = next;
-		if (next) {
-			document.documentElement.setAttribute('data-ncm-streaming', '1');
-			positionEqDock(true);
-		} else {
-			document.documentElement.removeAttribute('data-ncm-streaming');
-		}
-	} catch (_) {}
-}
-
-var NCM_MENU_TEXT_MAP = {
-	'模型': '曲目',
-	'推理等级': '音质',
-	'思考等级': '音质',
-	'启用智能体团队协作': '启用乐队',
-	'启用团队': '启用乐队'
-};
-
-function rewriteNcmTextString(v) {
-	if (typeof v !== 'string' || v.length < 5 || v.length > 80) return v;
-	if (v.indexOf('深度求索中') >= 0) return v.replace(/深度求索中/g, '正在演奏中 ♪');
-	if (v.indexOf('深度探索中') >= 0) return v.replace(/深度探索中/g, '正在演奏中 ♪');
-	return v;
-}
-
-var NCM_SKIP_ATTR_SET = { 'class': 1, 'style': 1, 'id': 1, 'href': 1, 'src': 1, 'd': 1, 'viewbox': 1 };
-
-function rewriteNcmElementAttrs(el) {
-	if (!el || el.nodeType !== 1 || !el.attributes || typeof el.setAttribute !== 'function') return false;
-	var changed = false;
-	for (var i = 0; i < el.attributes.length; i++) {
-		var attr = el.attributes[i];
-		if (!attr || !attr.name || typeof attr.value !== 'string') continue;
-		if (NCM_SKIP_ATTR_SET[attr.name.toLowerCase()]) continue;
-		var nextVal = rewriteNcmTextString(attr.value);
-		if (nextVal !== attr.value) {
-			try { el.setAttribute(attr.name, nextVal); changed = true; } catch (_) {}
-		}
-	}
-	return changed;
-}
-
-function rewriteNcmTextNode(node) {
-	if (!node || node.nodeType !== 3 || typeof node.nodeValue !== 'string') return false;
-	var v = node.nodeValue;
-	var nextV = rewriteNcmTextString(v);
-	if (nextV !== v) {
-		node.nodeValue = nextV;
-		return true;
-	}
-	var trimmed = v.trim();
-	if (Object.prototype.hasOwnProperty.call(NCM_MENU_TEXT_MAP, trimmed)) {
-		node.nodeValue = v.replace(trimmed, NCM_MENU_TEXT_MAP[trimmed]);
-		return true;
-	}
-	return false;
-}
-
-function rewriteSubtreeTextNodes(root) {
-	if (!root) return;
-	if (root.nodeType === 3) {
-		rewriteNcmTextNode(root);
-		return;
-	}
-	if (root.nodeType !== 1) return;
-	var txt = String(root.textContent || '');
-	if (
-		txt.indexOf('深度求索中') < 0 &&
-		txt.indexOf('深度探索中') < 0 &&
-		txt.indexOf('模型') < 0 &&
-		txt.indexOf('推理等级') < 0 &&
-		txt.indexOf('思考等级') < 0 &&
-		txt.indexOf('启用智能体团队协作') < 0 &&
-		txt.indexOf('启用团队') < 0
-	) {
-		return;
-	}
-	var stack = [root];
-	var visited = 0;
-	while (stack.length > 0 && visited < 400) {
-		var cur = stack.pop();
-		visited += 1;
-		if (!cur) continue;
-		if (cur.nodeType === 1) rewriteNcmElementAttrs(cur);
-		if (!cur.childNodes) continue;
-		for (var i = 0; i < cur.childNodes.length; i++) {
-			var ch = cur.childNodes[i];
-			if (!ch) continue;
-			if (ch.nodeType === 3) rewriteNcmTextNode(ch);
-			else if (ch.nodeType === 1) stack.push(ch);
-		}
-	}
-}
-
-function scanNcmDomEnhancements() {
-	try {
-		if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
-
-		// 1) 标记输入栏里官方自带的 3 个统计胶囊（ContextMeter 圆环 + UsagePill Token 用量 + ActivityPill 轮次步数/均速）
-		var dockBtns = document.querySelectorAll('[data-composer-seat] button:not([data-ncm-official-ctx="1"]), [data-composer-card] button:not([data-ncm-official-ctx="1"])');
-		for (var i = 0; i < dockBtns.length; i++) {
-			var btn = dockBtns[i];
-			if (!btn || (typeof btn.closest === 'function' && btn.closest('.ncm-dock-wrap'))) continue;
-			var cls = String(btn.className || '');
-			if (cls.indexOf('ncm-capsule-pill') >= 0) continue;
-			var txt = String(btn.textContent || '').trim();
-			var label = String((btn.getAttribute && (btn.getAttribute('aria-label') || btn.getAttribute('title'))) || '');
-			var hasRingSvg = typeof btn.querySelector === 'function' && Boolean(btn.querySelector('svg circle'));
-			var isPctRing = hasRingSvg && /^\d{1,3}%$/.test(txt);
-			var isCtxLabel = /(上下文|context)/i.test(label) && (/%/.test(label) || /%/.test(txt));
-			var isUsagePill = /tok\b/i.test(txt) && /(缓存|cache)/i.test(txt);
-			var isActivityPill = (/\d+\s*轮\s*\d+\s*步/.test(txt) || /\d+\s*turns?/i.test(txt)) && (/tok\/s/i.test(txt) || /步/.test(txt));
-			if (isPctRing || isCtxLabel || isUsagePill || isActivityPill) {
-				if (btn.getAttribute('data-ncm-official-ctx') !== '1') {
-					btn.setAttribute('data-ncm-official-ctx', '1');
-				}
-			}
-		}
-
-		// 2) 标记侧栏工作区文件夹图标容器：展开 -> open（完整黑胶），折叠 -> closed（半露在唱片袋里的黑胶）
-		var wsRows = document.querySelectorAll('[data-row-key^="workspace:"], [class$="_projectRow"], [class*="_projectRow "], [class*="_projectRow_"]');
-		for (var j = 0; j < wsRows.length; j++) {
-			var row = wsRows[j];
-			if (!row || typeof row.querySelector !== 'function') continue;
-
-			var isOpen = null;
-			var expAttr = row.getAttribute ? row.getAttribute('aria-expanded') : null;
-			if (expAttr === 'true' || expAttr === 'false') {
-				isOpen = expAttr === 'true';
-			} else {
-				var expBtn = row.querySelector('[aria-expanded]');
-				if (expBtn && expBtn.getAttribute) {
-					var bExp = expBtn.getAttribute('aria-expanded');
-					if (bExp === 'true' || bExp === 'false') isOpen = bExp === 'true';
-				}
-			}
-			if (isOpen === null && row.getAttribute) {
-				var dExp = row.getAttribute('data-expanded') || row.getAttribute('data-open');
-				if (dExp === 'true' || dExp === '1') isOpen = true;
-				else if (dExp === 'false' || dExp === '0') isOpen = false;
-			}
-			if (isOpen === null) {
-				var nextEl = row.nextElementSibling;
-				var nextKey = nextEl && nextEl.getAttribute ? String(nextEl.getAttribute('data-row-key') || '') : '';
-				isOpen = nextKey.indexOf('session:') === 0 || nextKey.indexOf('overflow:') === 0;
-			}
-
-			var iconWrap = row.querySelector('[class$="_folder"], [class*="_folder "], [class*="_folder_"]') ||
-				row.querySelector('[class$="_slot"], [class*="_slot "], [class*="_slot_"]');
-			if (!iconWrap) {
-				var firstSvg = row.querySelector('svg');
-				if (firstSvg && firstSvg.parentElement && firstSvg.parentElement !== row) {
-					iconWrap = firstSvg.parentElement;
-				}
-			}
-			if (iconWrap && typeof iconWrap.setAttribute === 'function') {
-				var desired = isOpen ? 'open' : 'closed';
-				if (iconWrap.getAttribute('data-ncm-ws-icon') !== desired) {
-					iconWrap.setAttribute('data-ncm-ws-icon', desired);
-				}
-			}
-		}
-
-		// 3) 标记发送/停止按钮为播放器「播放 ▶ / 暂停 ❚❚」键
-		var cards = document.querySelectorAll('[data-composer-card]');
-		for (var ci = 0; ci < cards.length; ci++) {
-			var card = cards[ci];
-			if (!card || typeof card.querySelectorAll !== 'function') continue;
-			var cardBtns = card.querySelectorAll('button');
-			var targetBtn = null;
-			var btnMode = 'play';
-			for (var bi = 0; bi < cardBtns.length; bi++) {
-				var cb = cardBtns[bi];
-				if (!cb || (typeof cb.closest === 'function' && cb.closest('.ncm-dock-wrap'))) continue;
-				var lbl = String((cb.getAttribute && (cb.getAttribute('aria-label') || cb.getAttribute('title'))) || '');
-				var bType = String((cb.getAttribute && cb.getAttribute('type')) || '').toLowerCase();
-				if (/(停止|中止|取消生成|stop|abort|cancel)/i.test(lbl)) {
-					targetBtn = cb;
-					btnMode = 'stop';
-					break;
-				}
-				if (bType === 'submit' || /(发送|send|submit)/i.test(lbl)) {
-					targetBtn = cb;
-					btnMode = 'play';
-				}
-			}
-			// 兜底：若发送键未写 aria-label，匹配输入卡片末尾的无文字纯图标圆形按钮
-			if (!targetBtn && cardBtns.length > 0) {
-				var lastBtn = cardBtns[cardBtns.length - 1];
-				if (lastBtn && !(typeof lastBtn.closest === 'function' && lastBtn.closest('.ncm-dock-wrap')) &&
-					!String(lastBtn.textContent || '').trim() && typeof lastBtn.querySelector === 'function' && lastBtn.querySelector('svg')) {
-					targetBtn = lastBtn;
-					btnMode = (typeof document.querySelector === 'function' && document.querySelector('[data-chat-running]')) ? 'stop' : 'play';
-				}
-			}
-			if (targetBtn && typeof targetBtn.setAttribute === 'function') {
-				if (targetBtn.getAttribute('data-ncm-play-btn') !== btnMode) {
-					targetBtn.setAttribute('data-ncm-play-btn', btnMode);
-				}
-			}
-		}
-
-		// 4) 标记运行中会话行「正在播放」呼吸红条 + 3 根跳动迷你音轨柱；主聊天区 42 根频谱严格仅跟随当前选中会话且仅在聊天页可见
-		var composerCard = typeof document.querySelector === 'function' ? document.querySelector('[data-composer-card]') : null;
-		var hasVisibleComposer = Boolean(composerCard);
-		if (composerCard && typeof composerCard.getBoundingClientRect === 'function') {
-			var cRect = composerCard.getBoundingClientRect();
-			if (!cRect || cRect.width < 120 || cRect.height < 20 || (typeof cRect.bottom === 'number' && cRect.bottom <= 0)) {
-				hasVisibleComposer = false;
-			}
-		}
-		var domActiveNow = false;
-		if (hasVisibleComposer && typeof document.querySelector === 'function') {
-			if (document.querySelector('[data-ncm-play-btn="stop"]')) {
-				domActiveNow = true;
-			} else if (typeof document.querySelectorAll === 'function') {
-				var chatRunEls = document.querySelectorAll('[data-chat-running]');
-				for (var cri = 0; cri < chatRunEls.length; cri++) {
-					var cre = chatRunEls[cri];
-					if (cre && (typeof cre.closest !== 'function' || !cre.closest('[data-row-key]'))) {
-						domActiveNow = true;
-						break;
-					}
-				}
-			}
-		}
-		var runningRows = document.querySelectorAll('[data-row-key^="session:"]');
-		var activeSet = {};
-		for (var ai = 0; ai < ncmActiveSessionIds.length; ai++) activeSet[ncmActiveSessionIds[ai]] = true;
-		if ((domActiveNow || (hasVisibleComposer && ncmLiveStreaming)) && ncmCurrentSessionId) activeSet[ncmCurrentSessionId] = true;
-		var selectedRowRunning = false;
-		var selectedRowFound = false;
-		var selectedRowSid = '';
-		var ROW_RUN_SEL = '[data-chat-running], [data-status="running"], [aria-busy="true"], [role="progressbar"], [class*="_running"], [class*="_spinner"], [class*="spinner" i], [class*="_loading"], [class*="animate-spin"]';
-		for (var ri = 0; ri < runningRows.length; ri++) {
-			var sRow = runningRows[ri];
-			if (!sRow || typeof sRow.getAttribute !== 'function') continue;
-			var rowKey = String(sRow.getAttribute('data-row-key') || '');
-			var rowSid = rowKey.indexOf('session:') === 0 ? rowKey.slice(8) : '';
-			var isSelected = sRow.getAttribute('aria-selected') === 'true' || sRow.getAttribute('data-active') === 'true';
-			var isRun = Boolean(rowSid && activeSet[rowSid]) ||
-				(domActiveNow && isSelected) ||
-				sRow.getAttribute('data-chat-running') !== null ||
-				sRow.getAttribute('aria-busy') === 'true' ||
-				String(sRow.className || '').indexOf('_running') >= 0 ||
-				(typeof sRow.querySelector === 'function' && Boolean(sRow.querySelector(ROW_RUN_SEL)));
-			if (isSelected) {
-				selectedRowFound = true;
-				selectedRowSid = rowSid;
-				if (isRun) selectedRowRunning = true;
-			}
-			syncMiniEqOnRow(sRow, isRun);
-		}
-		if (!hasVisibleComposer) {
-			// 切到非聊天页（律动统计 / 插件 / 设置）时只做「视觉收束」：
-			// 移除全局流式属性让 42 根频谱与音浪静默，并隐藏频谱容器。
-			// 关键：这里吸收掉本次流式态（ncmWasStreaming = false）并同步清零两个来源，
-			// 使「看不见输入框」不会被 syncStreamingState 的结束分支误判为「生成完成」——
-			// 否则切页瞬间会误触发落针动画与完成提示音（后台生成其实还在继续）。
-			ncmDomRunning = false;
-			ncmLiveStreaming = false;
-			ncmWasStreaming = false;
-			try {
-				if (document.documentElement && typeof document.documentElement.removeAttribute === 'function') {
-					document.documentElement.removeAttribute('data-ncm-streaming');
-				}
-			} catch (_) {}
-			positionEqDock(true);
-		} else {
-			var currentSidForCheck = selectedRowSid || ncmCurrentSessionId;
-			var currentRunning = domActiveNow || selectedRowRunning || Boolean(!selectedRowFound && currentSidForCheck && activeSet[currentSidForCheck]);
-			syncStreamingState(currentRunning, 'dom');
-		}
-
-		// 4.5) 将「深度求索中 / 深度探索中」状态文案及流光伪元素属性同步替换为「正在演奏中 ♪」
-		var deepNodes = document.querySelectorAll('[data-chat-running], [class*="_deepDiving"], [class*="_shimmer"], [class*="_thinking"], [class*="_status"]');
-		for (var di = 0; di < deepNodes.length; di++) {
-			var dn = deepNodes[di];
-			if (!dn) continue;
-			rewriteNcmElementAttrs(dn);
-			if (dn.childNodes) {
-				for (var dc = 0; dc < dn.childNodes.length; dc++) {
-					rewriteNcmTextNode(dn.childNodes[dc]);
-				}
-			}
-			// 兜底：若文案或流光属性嵌套在子 span/div 中，一并同步替换防重影
-			if (typeof dn.querySelectorAll === 'function') {
-				var subSpans = dn.querySelectorAll('span, div');
-				for (var ds = 0; ds < subSpans.length; ds++) {
-					var sp = subSpans[ds];
-					if (!sp) continue;
-					rewriteNcmElementAttrs(sp);
-					if (sp.childNodes) {
-						for (var sc = 0; sc < sp.childNodes.length; sc++) {
-							rewriteNcmTextNode(sp.childNodes[sc]);
-						}
-					}
-				}
-			}
-		}
-
-		// 5) 标记思考链折叠标题（编曲中红线）
-		var thinkBtns = document.querySelectorAll('button[aria-expanded]:not([data-ncm-thinking-hdr="1"]), summary:not([data-ncm-thinking-hdr="1"])');
-		for (var ti = 0; ti < thinkBtns.length; ti++) {
-			var tb = thinkBtns[ti];
-			if (!tb || (typeof tb.closest === 'function' && (tb.closest('[data-composer-card]') || tb.closest('[data-row-key]')))) continue;
-			var tTxt = String(tb.textContent || '').trim();
-			if (/^(思考过程|深度思考|正在思考|已思考|Thinking|Thought|Reasoning)/i.test(tTxt)) {
-				if (tb.getAttribute('data-ncm-thinking-hdr') !== '1') tb.setAttribute('data-ncm-thinking-hdr', '1');
-			}
-		}
-
-		// 6) 仅流式时刷新频谱坐标，并轻量扫描已打开的模型菜单文案
-		if (ncmWasStreaming) positionEqDock(false);
-		var menuNodes = document.querySelectorAll('[role="menu"] *, [data-radix-popper-content-wrapper] *, [class*="_menu"] *');
-		for (var mi = 0; mi < menuNodes.length; mi++) {
-			var mn = menuNodes[mi];
-			if (mn && mn.childNodes && mn.childNodes.length === 1 && mn.childNodes[0].nodeType === 3) {
-				rewriteNcmTextNode(mn.childNodes[0]);
-			}
-		}
-
-		// 7) 标记 Markdown 代码块标题栏音轨红线与唱片指示灯
-		var codeHdrs = document.querySelectorAll('[class*="_codeBlock"] [class*="_banner"]:not([data-ncm-track-hdr="1"]), [class*="_codeBlock"] [class*="_header"]:not([data-ncm-track-hdr="1"])');
-		for (var chi = 0; chi < codeHdrs.length; chi++) {
-			var chEl = codeHdrs[chi];
-			if (chEl && typeof chEl.setAttribute === 'function' && chEl.getAttribute('data-ncm-track-hdr') !== '1') {
-				chEl.setAttribute('data-ncm-track-hdr', '1');
-			}
-		}
-	} catch (_) {}
-}
-
-function hasRelevantDomMutation(records) {
-	if (!Array.isArray(records) || records.length === 0) return true;
-	var needScan = false;
-	for (var i = 0; i < records.length; i++) {
-		var r = records[i];
-		if (!r) continue;
-		// 同步零延迟拦截「深度求索中」计时刷新与菜单文案，彻底消除闪烁且不触发全树扫描
-		if (r.type === 'characterData') {
-			rewriteNcmTextNode(r.target);
-			continue;
-		}
-		if (r.type === 'attributes') {
-			needScan = true;
-			continue;
-		}
-		if (r.type === 'childList' && r.addedNodes && r.addedNodes.length > 0) {
-			for (var j = 0; j < r.addedNodes.length; j++) {
-				var an = r.addedNodes[j];
-				if (!an) continue;
-				if (an.nodeType === 3) {
-					rewriteNcmTextNode(an);
-				} else if (an.nodeType === 1) {
-					rewriteSubtreeTextNodes(an);
-					needScan = true;
-				}
-			}
-		}
-	}
-	return needScan;
-}
-
-function installNcmDomEnhancer() {
-	var MIN_SCAN_INTERVAL_MS = 400;
-	var lastScanAt = Date.now();
-	var pendingTimer = null;
-	var pendingFrame = false;
-	var disposed = false;
-	var origCreateTextNode = (typeof document !== 'undefined' && typeof document.createTextNode === 'function') ? document.createTextNode : null;
-	if (origCreateTextNode) {
-		try {
-			document.createTextNode = function (data) {
-				var next = typeof data === 'string' ? rewriteNcmTextString(data) : data;
-				return origCreateTextNode.call(document, next);
-			};
-		} catch (_) { origCreateTextNode = null; }
-	}
-	var origNodeValueDesc = (typeof Node === 'function' && Node.prototype) ? Object.getOwnPropertyDescriptor(Node.prototype, 'nodeValue') : null;
-	if (origNodeValueDesc && typeof origNodeValueDesc.set === 'function' && origNodeValueDesc.configurable !== false) {
-		try {
-			Object.defineProperty(Node.prototype, 'nodeValue', {
-				configurable: true,
-				enumerable: origNodeValueDesc.enumerable,
-				get: origNodeValueDesc.get,
-				set: function (val) {
-					var next = (this && this.nodeType === 3 && typeof val === 'string') ? rewriteNcmTextString(val) : val;
-					return origNodeValueDesc.set.call(this, next);
-				}
-			});
-		} catch (_) { origNodeValueDesc = null; }
-	}
-	var origCharDataDesc = (typeof CharacterData === 'function' && CharacterData.prototype) ? Object.getOwnPropertyDescriptor(CharacterData.prototype, 'data') : null;
-	if (origCharDataDesc && typeof origCharDataDesc.set === 'function' && origCharDataDesc.configurable !== false) {
-		try {
-			Object.defineProperty(CharacterData.prototype, 'data', {
-				configurable: true,
-				enumerable: origCharDataDesc.enumerable,
-				get: origCharDataDesc.get,
-				set: function (val) {
-					var next = (this && this.nodeType === 3 && typeof val === 'string') ? rewriteNcmTextString(val) : val;
-					return origCharDataDesc.set.call(this, next);
-				}
-			});
-		} catch (_) { origCharDataDesc = null; }
-	}
-	var origTextContentDesc = (typeof Node === 'function' && Node.prototype) ? Object.getOwnPropertyDescriptor(Node.prototype, 'textContent') : null;
-	if (origTextContentDesc && typeof origTextContentDesc.set === 'function' && origTextContentDesc.configurable !== false) {
-		try {
-			Object.defineProperty(Node.prototype, 'textContent', {
-				configurable: true,
-				enumerable: origTextContentDesc.enumerable,
-				get: origTextContentDesc.get,
-				set: function (val) {
-					var next = val;
-					if (typeof val === 'string' && this) {
-						var tag = this.tagName ? String(this.tagName).toUpperCase() : '';
-						if (tag !== 'SCRIPT' && tag !== 'STYLE' && tag !== 'TEXTAREA' && tag !== 'INPUT' && tag !== 'CODE' && tag !== 'PRE') {
-							next = rewriteNcmTextString(val);
-						}
-					}
-					return origTextContentDesc.set.call(this, next);
-				}
-			});
-		} catch (_) { origTextContentDesc = null; }
-	}
-	var origSetAttribute = (typeof Element === 'function' && Element.prototype && typeof Element.prototype.setAttribute === 'function') ? Element.prototype.setAttribute : null;
-	if (origSetAttribute) {
-		try {
-			Element.prototype.setAttribute = function (name, value) {
-				var next = value;
-				if (typeof name === 'string' && typeof value === 'string' && !NCM_SKIP_ATTR_SET[name.toLowerCase()]) {
-					next = rewriteNcmTextString(value);
-				}
-				return origSetAttribute.call(this, name, next);
-			};
-		} catch (_) { origSetAttribute = null; }
-	}
-
-	scanNcmDomEnhancements();
-	if (typeof MutationObserver !== 'function' || typeof document === 'undefined' || !document.body) {
-		return function () {};
-	}
-
-	var runScan = function () {
-		pendingFrame = false;
-		if (disposed) return;
-		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-		lastScanAt = Date.now();
-		scanNcmDomEnhancements();
-	};
-
-	var schedule = function (records) {
-		if (disposed) return;
-		if (records && !hasRelevantDomMutation(records)) return;
-		if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-		if (pendingFrame || pendingTimer !== null) return;
-
-		var elapsed = Date.now() - lastScanAt;
-		if (elapsed < MIN_SCAN_INTERVAL_MS) {
-			pendingTimer = setTimeout(function () {
-				pendingTimer = null;
-				if (disposed) return;
-				if (typeof requestAnimationFrame === 'function') {
-					pendingFrame = true;
-					requestAnimationFrame(runScan);
-				} else {
-					runScan();
-				}
-			}, MIN_SCAN_INTERVAL_MS - elapsed);
-			return;
-		}
-		if (typeof requestAnimationFrame === 'function') {
-			pendingFrame = true;
-			requestAnimationFrame(runScan);
-		} else {
-			runScan();
-		}
-	};
-
-	var observer = new MutationObserver(schedule);
-	observer.observe(document.body, {
-		childList: true,
-		subtree: true,
-		characterData: true,
-		attributes: true,
-		attributeFilter: ['aria-expanded', 'data-expanded', 'data-open', 'data-chat-running']
-	});
-	return function () {
-		disposed = true;
-		if (origCreateTextNode && typeof document !== 'undefined') {
-			try { document.createTextNode = origCreateTextNode; } catch (_) {}
-		}
-		if (origNodeValueDesc && typeof Node === 'function' && Node.prototype) {
-			try { Object.defineProperty(Node.prototype, 'nodeValue', origNodeValueDesc); } catch (_) {}
-		}
-		if (origCharDataDesc && typeof CharacterData === 'function' && CharacterData.prototype) {
-			try { Object.defineProperty(CharacterData.prototype, 'data', origCharDataDesc); } catch (_) {}
-		}
-		if (origTextContentDesc && typeof Node === 'function' && Node.prototype) {
-			try { Object.defineProperty(Node.prototype, 'textContent', origTextContentDesc); } catch (_) {}
-		}
-		if (origSetAttribute && typeof Element === 'function' && Element.prototype) {
-			try { Element.prototype.setAttribute = origSetAttribute; } catch (_) {}
-		}
-		if (pendingTimer !== null) {
-			clearTimeout(pendingTimer);
-			pendingTimer = null;
-		}
-		try { observer.disconnect(); } catch (_) {}
-		try {
-			if (typeof document.querySelectorAll === 'function') {
-				var tagged = document.querySelectorAll('[data-ncm-ws-icon], [data-ncm-official-ctx], [data-ncm-play-btn], [data-ncm-now-playing], [data-ncm-thinking-hdr], [data-ncm-hero-vinyl], [data-ncm-track-hdr]');
-				for (var k = 0; k < tagged.length; k++) {
-					tagged[k].removeAttribute('data-ncm-ws-icon');
-					tagged[k].removeAttribute('data-ncm-official-ctx');
-					tagged[k].removeAttribute('data-ncm-play-btn');
-					tagged[k].removeAttribute('data-ncm-now-playing');
-					tagged[k].removeAttribute('data-ncm-thinking-hdr');
-					tagged[k].removeAttribute('data-ncm-hero-vinyl');
-					tagged[k].removeAttribute('data-ncm-track-hdr');
-				}
-			}
-		} catch (_) {}
-	};
-}
-
-var saveTokenAvailable = null;
-var saveTokenData = null;
-
-function fetchSaveTokenSummary() {
-	if (saveTokenAvailable === false || typeof fetch !== 'function') return Promise.resolve(null);
-	return fetch('/save-token/api/dashboard', { headers: { accept: 'application/json' } })
-		.then(function (r) {
-			if (r.status === 404 || r.status === 405) {
-				saveTokenAvailable = false;
-				return null;
-			}
-			if (!r.ok) return saveTokenData;
-			return r.json().then(function (d) {
-				saveTokenAvailable = true;
-				var totals = (d && d.totals) || {};
-				var comp = (d && d.compression) || {};
-				saveTokenData = {
-					avoidedTokens: Number(totals.avoidedTokens) || 0,
-					compressed: Number(comp.count) || 0,
-					lossless: Number(comp.losslessEncodes) || 0,
-					requests: Number(totals.requests) || 0
-				};
-				return saveTokenData;
-			});
-		})
-		.catch(function () { return saveTokenData; });
-}
-
-var sharedEtag = '';
-var sharedPayload = readLocalCache();
-var sharedInflight = null;
-
-function fetchStatsShared(force) {
-	if (typeof fetch !== 'function') return Promise.resolve(sharedPayload);
-	if (sharedInflight && !force) return sharedInflight;
-	var headers = {};
-	if (!force && sharedEtag) headers['if-none-match'] = sharedEtag;
-	sharedInflight = fetch('/netease-red/stats', { headers: headers })
-		.then(function (res) {
-			if (res.status === 304 && sharedPayload) return sharedPayload;
-			if (!res.ok) throw new Error('HTTP ' + res.status);
-			var etag = res.headers && typeof res.headers.get === 'function' ? res.headers.get('etag') : '';
-			return res.json().then(function (json) {
-				if (etag) sharedEtag = etag;
-				sharedPayload = json;
-				writeLocalCache(json, etag);
-				return json;
-			});
-		})
-		.finally(function () {
-			sharedInflight = null;
-		});
-	return sharedInflight;
-}
-
-function fetchLiveSession(sessionId) {
-	if (typeof fetch !== 'function') return Promise.resolve(null);
-	var headers = { accept: 'application/json' };
-	if (sessionId) headers['x-ncm-session-id'] = sessionId;
-	return fetch('/netease-red/live', { headers: headers })
-		.then(function (res) { return res.ok ? res.json() : null; })
-		.catch(function () { return null; });
-}
-
-function fmtTok(n) {
-	var v = typeof n === 'number' && isFinite(n) ? n : 0;
-	var scaled = function (x) { return x >= 100 ? String(Math.round(x)) : String(Math.round(x * 10) / 10); };
-	if (v < 1e3) return String(Math.round(v));
-	if (v < 1e6) return scaled(v / 1e3) + 'k';
-	if (v < 1e9) return scaled(v / 1e6) + 'M';
-	return scaled(v / 1e9) + 'B';
-}
-
-function fmtInt(n) {
-	var v = typeof n === 'number' && isFinite(n) ? Math.round(n) : 0;
-	return String(v).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-}
-
-function calcWeighted(u, cr, cw, out) {
-	return Math.round(u + cr * 0.1 + cw * 1.25 + out * 4);
-}
-
-function metricValue(row, metric) {
-	if (metric === 'total') return (row.uncached || 0) + (row.cacheRead || 0) + (row.cacheWrite || 0) + (row.output || 0);
-	if (metric === 'net') return (row.uncached || 0) + (row.output || 0);
-	if (metric === 'calls') return row.requests || 0;
-	return calcWeighted(row.uncached || 0, row.cacheRead || 0, row.cacheWrite || 0, row.output || 0);
-}
-
-function fmtMetric(val, metric) {
-	return metric === 'calls' ? fmtInt(val) : fmtTok(val);
-}
 
 function downloadDiagLog(lastErr) {
 	if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof fetch !== 'function') return;
@@ -1314,41 +123,74 @@ function VinylDiscSvg(props) {
 	);
 }
 
+function EqBarsSvg(props) {
+	var size = props && props.size ? props.size : 14;
+	return react.createElement('svg', { width: String(size), height: String(size), viewBox: '0 0 14 14', style: { display: 'block', flexShrink: 0 } },
+		react.createElement('rect', { x: '1.5', y: '5', width: '2.4', height: '7.5', rx: '1.2', fill: '#EC4141', className: 'ncm-eq-bar' }),
+		react.createElement('rect', { x: '5.8', y: '2', width: '2.4', height: '10.5', rx: '1.2', fill: '#EC4141', className: 'ncm-eq-bar ncm-eq-bar-2' }),
+		react.createElement('rect', { x: '10.1', y: '4', width: '2.4', height: '8.5', rx: '1.2', fill: '#EC4141', className: 'ncm-eq-bar ncm-eq-bar-3' })
+	);
+}
+
+function HeadphoneSvg() {
+	return react.createElement('svg', { width: '15', height: '15', viewBox: '0 0 24 24', fill: 'none', stroke: '#EC4141', strokeWidth: '2', strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block', flexShrink: 0 } },
+		react.createElement('path', { d: 'M3 18v-6a9 9 0 0 1 18 0v6' }),
+		react.createElement('path', { d: 'M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z' })
+	);
+}
+
+function GearSvg() {
+	return react.createElement('svg', { width: '14', height: '14', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: '2', strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' } },
+		react.createElement('circle', { cx: '12', cy: '12', r: '3' }),
+		react.createElement('path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' })
+	);
+}
+
+function SidebarRhythmIcon(props) {
+	var size = (props && Number(props.size)) || 16;
+	return react.createElement(VinylDiscSvg, { size: size, spin: Boolean(props && props.active) });
+}
+
 function computeListeningPersona(opts) {
+	var t = (opts && typeof opts.t === 'function') ? opts.t : function (k) { return LOCALE_ZH[k] || k; };
 	var peakHour = opts && typeof opts.peakHour === 'number' ? opts.peakHour : -1;
 	var nightShare = opts && typeof opts.nightSharePct === 'number' ? opts.nightSharePct : 0;
 	var hitRate = opts && typeof opts.hitRate === 'number' ? opts.hitRate : 0;
 	var streak = opts && typeof opts.streak === 'number' ? opts.streak : 0;
 	var calls = opts && typeof opts.calls === 'number' ? opts.calls : 0;
 	if (nightShare >= 35 || (peakHour >= 0 && peakHour <= 4) || peakHour === 23) {
-		return { title: '深夜网抑云乐手', subtitle: '灵感总在午夜之后准时落针' };
+		return { title: t('personaNightTitle'), subtitle: t('personaNightSub') };
 	}
 	if (hitRate >= 85 && calls >= 20) {
-		return { title: '高命中黑胶藏家', subtitle: '把每一段上下文旋律都复用到了极致' };
+		return { title: t('personaCacheTitle'), subtitle: t('personaCacheSub') };
 	}
 	if (streak >= 7) {
-		return { title: '全勤驻唱主唱', subtitle: '连续 ' + streak + ' 天不间断排练与创作' };
+		return { title: t('personaStreakTitle'), subtitle: fmtTpl(t('personaStreakSub'), { n: streak }) };
 	}
 	if (calls >= 200) {
-		return { title: '高频连击鼓手', subtitle: '用密集节拍把复杂任务逐一击破' };
+		return { title: t('personaDrummerTitle'), subtitle: t('personaDrummerSub') };
 	}
-	return { title: '云村独立制作人', subtitle: '在代码与旋律之间自由编排每一轮对话' };
+	return { title: t('personaIndieTitle'), subtitle: t('personaIndieSub') };
 }
 
 function downloadVinylReportCard(summary) {
 	try {
 		if (typeof document === 'undefined') return false;
+		var t = (summary && typeof summary.t === 'function') ? summary.t : function (k) { return LOCALE_ZH[k] || k; };
 		var persona = computeListeningPersona(summary);
 		var topModel = (summary && summary.topModel) || '—';
 		var weightedTxt = (summary && summary.weightedText) || '0';
 		var hitRateTxt = (summary && summary.hitRate !== void 0 ? summary.hitRate : 0) + '%';
-		var activeTxt = (summary && summary.activeDays ? summary.activeDays : 0) + ' 天 · 连续 ' + (summary && summary.streak ? summary.streak : 0) + ' 天';
+		var activeTxt = fmtTpl(t('rcActiveFmt'), {
+			days: (summary && summary.activeDays) ? summary.activeDays : 0,
+			streak: (summary && summary.streak) ? summary.streak : 0
+		});
 		var peakTxt = (summary && summary.peakHour >= 0) ? (String(summary.peakHour).padStart(2, '0') + ':00') : '—';
 		var hourlyTokens = (summary && Array.isArray(summary.hourlyTokens) && summary.hourlyTokens.length === 24) ? summary.hourlyTokens : new Array(24).fill(0);
 		var maxH = 1;
 		for (var hi = 0; hi < 24; hi++) if (hourlyTokens[hi] > maxH) maxH = hourlyTokens[hi];
 		var dateStamp = (summary && summary.todayKey) || new Date().toISOString().slice(0, 10);
-		var versionStr = (summary && summary.version) || '0.1.20';
+		var versionStr = (summary && summary.version) || PLUGIN_VERSION;
 
 		var canvas = typeof document.createElement === 'function' ? document.createElement('canvas') : null;
 		var ctx2d = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
@@ -1377,7 +219,7 @@ function downloadVinylReportCard(summary) {
 			// 头部标题与人格标签
 			ctx2d.fillStyle = '#EC4141';
 			ctx2d.font = '700 20px system-ui, -apple-system, sans-serif';
-			ctx2d.fillText('♪ 云村黑胶创作报告', 56, 86);
+			ctx2d.fillText(t('rcHeader'), 56, 86);
 			ctx2d.fillStyle = '#FFFFFF';
 			ctx2d.font = '800 44px system-ui, -apple-system, sans-serif';
 			ctx2d.fillText(persona.title, 56, 150);
@@ -1392,17 +234,17 @@ function downloadVinylReportCard(summary) {
 			ctx2d.fillRect(56, 250, 6, 112);
 			ctx2d.fillStyle = 'rgba(255,255,255,0.6)';
 			ctx2d.font = '500 17px system-ui, -apple-system, sans-serif';
-			ctx2d.fillText('最常单曲循环曲目（主力模型）', 84, 290);
+			ctx2d.fillText(t('rcTopTrack'), 84, 290);
 			ctx2d.fillStyle = '#FFFFFF';
 			ctx2d.font = '700 30px system-ui, -apple-system, sans-serif';
 			ctx2d.fillText(String(topModel).slice(0, 32), 84, 336);
 
 			// 4 宫格核心指标
 			var cards = [
-				['加权等效律动', weightedTxt],
-				['平均旋律复用率', hitRateTxt],
-				['创作天数 & 连续记录', activeTxt],
-				['黄金主歌时段', peakTxt]
+				[t('rcCardWeighted'), weightedTxt],
+				[t('rcCardHitRate'), hitRateTxt],
+				[t('rcCardActive'), activeTxt],
+				[t('rcCardPeak'), peakTxt]
 			];
 			for (var ci = 0; ci < cards.length; ci++) {
 				var col = ci % 2, rowIdx = Math.floor(ci / 2);
@@ -1420,7 +262,7 @@ function downloadVinylReportCard(summary) {
 			// 24 小时昼夜音浪条
 			ctx2d.fillStyle = 'rgba(255,255,255,0.65)';
 			ctx2d.font = '600 17px system-ui, -apple-system, sans-serif';
-			ctx2d.fillText('24 小时昼夜律动分布', 56, 715);
+			ctx2d.fillText(t('rcHourlyTitle'), 56, 715);
 			var chartX = 56, chartY = 740, chartW = W - 112, chartH = 165;
 			var step = chartW / 24;
 			for (var h = 0; h < 24; h++) {
@@ -1453,23 +295,8 @@ function downloadVinylReportCard(summary) {
 	}
 }
 
-function EqBarsSvg(props) {
-	var size = props && props.size ? props.size : 14;
-	return react.createElement('svg', { width: String(size), height: String(size), viewBox: '0 0 14 14', style: { display: 'block', flexShrink: 0 } },
-		react.createElement('rect', { x: '1.5', y: '5', width: '2.4', height: '7.5', rx: '1.2', fill: '#EC4141', className: 'ncm-eq-bar' }),
-		react.createElement('rect', { x: '5.8', y: '2', width: '2.4', height: '10.5', rx: '1.2', fill: '#EC4141', className: 'ncm-eq-bar ncm-eq-bar-2' }),
-		react.createElement('rect', { x: '10.1', y: '4', width: '2.4', height: '8.5', rx: '1.2', fill: '#EC4141', className: 'ncm-eq-bar ncm-eq-bar-3' })
-	);
-}
-
-function HeadphoneSvg() {
-	return react.createElement('svg', { width: '15', height: '15', viewBox: '0 0 24 24', fill: 'none', stroke: '#EC4141', strokeWidth: '2', strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block', flexShrink: 0 } },
-		react.createElement('path', { d: 'M3 18v-6a9 9 0 0 1 18 0v6' }),
-		react.createElement('path', { d: 'M21 19a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3zM3 19a2 2 0 0 0 2 2h1a2 2 0 0 0 2-2v-3a2 2 0 0 0-2-2H3z' })
-	);
-}
-
 function HeatmapGrid(props) {
+	var t = (props && typeof props.t === 'function') ? props.t : function (k) { return LOCALE_ZH[k] || k; };
 	var days = props.days || [];
 	var metric = props.metric;
 	var selectedDate = props.selectedDate;
@@ -1518,6 +345,7 @@ function HeatmapGrid(props) {
 		weeks.push(col);
 	}
 
+	var monthArr = String(t('monthNames') || '').split(',');
 	var monthLabels = [];
 	var lastMonth = -1;
 	for (var w = 0; w < weeks.length; w++) {
@@ -1526,7 +354,7 @@ function HeatmapGrid(props) {
 		var m = new Date(firstDay.ts).getMonth() + 1;
 		if (m !== lastMonth) {
 			lastMonth = m;
-			monthLabels.push({ col: w, label: m + '月' });
+			monthLabels.push({ col: w, label: monthArr[m - 1] || String(m) });
 		}
 	}
 
@@ -1566,7 +394,7 @@ function HeatmapGrid(props) {
 				monthLabels.map(function (ml) {
 					return react.createElement('text', { key: ml.col, x: padL + ml.col * step, y: 12, fontSize: '10.5', fill: 'var(--dsw-alias-label-tertiary)' }, ml.label);
 				}),
-				[[0, '一'], [2, '三'], [4, '五'], [6, '日']].map(function (pair) {
+				[[0, t('wdMon')], [2, t('wdWed')], [4, t('wdFri')], [6, t('wdSun')]].map(function (pair) {
 					return react.createElement('text', { key: pair[0], x: 2, y: padT + pair[0] * step + 10, fontSize: '10', fill: 'var(--dsw-alias-label-tertiary)' }, pair[1]);
 				}),
 				rects
@@ -1575,21 +403,22 @@ function HeatmapGrid(props) {
 		react.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginTop: '8px', fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)' } },
 			react.createElement('span', null,
 				hovered
-					? hovered.date + ' · ' + fmtMetric(hovered.val, metric) + '（' + hovered.requests + ' 次演奏）'
-					: '当前连续创作：' + props.streakDays + ' 天   ·   窗口内日均律动：' + fmtMetric(props.avgPerActiveDay, metric) + '/日'
+					? fmtTpl(t('hmHover'), { date: hovered.date, val: fmtMetric(hovered.val, metric), req: hovered.requests })
+					: fmtTpl(t('hmSummary'), { streak: props.streakDays, avg: fmtMetric(props.avgPerActiveDay, metric) })
 			),
 			react.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
-				'少',
+				t('hmLess'),
 				palette.map(function (c, idx) {
 					return react.createElement('span', { key: idx, style: { display: 'inline-block', width: '10px', height: '10px', borderRadius: '2px', background: c } });
 				}),
-				'多'
+				t('hmMore')
 			)
 		)
 	);
 }
 
 function Trend14Chart(props) {
+	var t = (props && typeof props.t === 'function') ? props.t : function (k) { return LOCALE_ZH[k] || k; };
 	var daily = (props.days || []).slice(-14);
 	var hoverState = react.useState(-1);
 	var hoverIdx = hoverState[0];
@@ -1606,7 +435,7 @@ function Trend14Chart(props) {
 
 	return react.createElement('div', null,
 		react.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginBottom: '6px' } },
-			react.createElement('span', null, '■ 新谱输入（红）  ■ 旋律复用（绿）  ■ 演奏输出（橙）'),
+			react.createElement('span', null, t('trendLegend')),
 			react.createElement('span', null, hoverIdx >= 0 && daily[hoverIdx] ? daily[hoverIdx].date + ' · ' + fmtTok(daily[hoverIdx].totalTokens) : 'Peak: ' + fmtTok(maxV))
 		),
 		react.createElement('svg', { viewBox: '0 0 ' + W + ' ' + H, style: { width: '100%', height: 'auto', display: 'block' } },
@@ -1644,7 +473,6 @@ function Trend14Chart(props) {
 function openPluginSettingsPage() {
 	try {
 		if (typeof document === 'undefined' || typeof document.querySelectorAll !== 'function') return;
-		// 1) 点击左侧栏「插件」全局入口
 		var navCandidates = document.querySelectorAll('[data-row-key], nav button, aside button, [class*="_panelRow"]');
 		var clicked = false;
 		for (var i = 0; i < navCandidates.length; i++) {
@@ -1658,7 +486,6 @@ function openPluginSettingsPage() {
 				break;
 			}
 		}
-		// 2) 进入插件列表后延迟定位并打开 dsh-theme-netease-red 详情页
 		if (clicked) {
 			setTimeout(function () {
 				try {
@@ -1679,21 +506,14 @@ function openPluginSettingsPage() {
 	} catch (_) {}
 }
 
-function GearSvg() {
-	return react.createElement('svg', { width: '14', height: '14', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: '2', strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' } },
-		react.createElement('circle', { cx: '12', cy: '12', r: '3' }),
-		react.createElement('path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' })
-	);
-}
-
-var NCM_GLOSSARY_ITEMS = [
-	['加权律动', '加权等效 Token（新入×1 + 缓读×0.1 + 缓写×1.25 + 输出×4）'],
-	['总音符 / 新谱音符', '总消耗 Tokens / 净新消耗（未缓存输入 + 输出）'],
-	['演奏次数', '模型 API 调用次数'],
-	['平均旋律复用率', '平均 Prompt 缓存命中率'],
-	['曲目 / 唱片公司', '具体模型 / 模型服务提供商'],
-	['主专辑 / 伴奏子 Agent', '主会话 / 子代理会话'],
-	['音质 / 启用乐队', '推理思考等级 / 启用智能体团队协作']
+var GLOSSARY_KEYS = [
+	['glossary1K', 'glossary1V'],
+	['glossary2K', 'glossary2V'],
+	['glossary3K', 'glossary3V'],
+	['glossary4K', 'glossary4V'],
+	['glossary5K', 'glossary5V'],
+	['glossary6K', 'glossary6V'],
+	['glossary7K', 'glossary7V']
 ];
 
 function NetEaseStatsSectionInner(props) {
@@ -1737,9 +557,6 @@ function NetEaseStatsSectionInner(props) {
 	var helpState = react.useState(false);
 	var showHelp = helpState[0];
 	var setShowHelp = helpState[1];
-	var copiedState = react.useState('');
-	var copiedKey = copiedState[0];
-	var setCopiedKey = copiedState[1];
 
 	var runUpdateCheck = function (force) {
 		if (typeof fetch !== 'function') return;
@@ -1785,9 +602,8 @@ function NetEaseStatsSectionInner(props) {
 
 	var updateConfig = function (patch) {
 		setBusy(true);
-		var prevCfg = (data && data.config) || { statsEnabled: true, capsuleEnabled: true, autoUpdateCheck: true, mergeSaveTokenPill: true };
+		var prevCfg = (data && data.config) || DEFAULT_CONFIG;
 		var mergedCfg = Object.assign({}, prevCfg, patch);
-		// 立即乐观更新 UI 与胶囊显隐状态，不等后台长会话重扫
 		syncSaveTokenStrip(computeShouldHideSaveToken(mergedCfg));
 		syncOfficialContextPill(computeShouldHideOfficialCtx(mergedCfg));
 		if (data) {
@@ -1809,7 +625,6 @@ function NetEaseStatsSectionInner(props) {
 					sharedPayload = Object.assign({}, sharedPayload, { config: finalCfg });
 					setData(sharedPayload);
 				}
-				// 仅在启停统计开关切换时才强制重拉 /stats
 				if (typeof patch.statsEnabled === 'boolean' && patch.statsEnabled !== prevCfg.statsEnabled) {
 					sharedEtag = '';
 					setTick(function (k) { return k + 1; });
@@ -1820,7 +635,6 @@ function NetEaseStatsSectionInner(props) {
 			.finally(function () { setBusy(false); });
 	};
 
-	var cfg = (data && data.config) || { statsEnabled: true, capsuleEnabled: true, autoUpdateCheck: true, mergeSaveTokenPill: true };
 	var meta = (data && data.meta) || { scannedSessions: 0, attributedSessions: 0, mainSessionCount: 0, subagentSessionCount: 0, totalRequests: 0, elapsedMs: 0 };
 
 	var headerStreak = 0;
@@ -1841,7 +655,7 @@ function NetEaseStatsSectionInner(props) {
 				react.createElement(VinylDiscSvg, { size: 22, spin: true }),
 				react.createElement('h2', { style: S.title }, t('title')),
 				data && data.enabled !== false
-					? react.createElement('span', { style: S.metaBadge }, meta.attributedSessions + '/' + meta.scannedSessions + ' 专辑 · ' + fmtInt(meta.totalRequests) + ' 次演奏 · ' + meta.elapsedMs + 'ms')
+					? react.createElement('span', { style: S.metaBadge }, fmtTpl(t('metaBadgeTpl'), { attributed: meta.attributedSessions, scanned: meta.scannedSessions, requests: fmtInt(meta.totalRequests), ms: meta.elapsedMs }))
 					: null,
 				headerStreak > 0 ? react.createElement('span', { style: { fontSize: '11.5px', padding: '2px 10px', borderRadius: '999px', background: 'rgba(236,65,65,0.12)', color: '#EC4141', fontWeight: '600', fontVariantNumeric: 'tabular-nums' } }, fmtTpl(t('streakBadge'), { n: headerStreak })) : null
 			),
@@ -1867,10 +681,10 @@ function NetEaseStatsSectionInner(props) {
 						}
 					},
 						react.createElement('div', { style: { fontWeight: '700', color: '#EC4141', marginBottom: '8px', fontSize: '12.5px' } }, '♪ ' + t('glossaryTitle')),
-						NCM_GLOSSARY_ITEMS.map(function (pair) {
+						GLOSSARY_KEYS.map(function (pair) {
 							return react.createElement('div', { key: pair[0], style: { display: 'flex', justifyContent: 'space-between', gap: '10px', marginBottom: '5px' } },
-								react.createElement('strong', { style: { whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, pair[0]),
-								react.createElement('span', { style: { textAlign: 'right', color: 'var(--dsw-alias-label-tertiary)' } }, pair[1])
+								react.createElement('strong', { style: { whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, t(pair[0])),
+								react.createElement('span', { style: { textAlign: 'right', color: 'var(--dsw-alias-label-tertiary)' } }, t(pair[1]))
 							);
 						})
 					) : null
@@ -2034,7 +848,8 @@ function NetEaseStatsSectionInner(props) {
 			onClick: function () {
 				var hInfo = (data && data.hourly) || {};
 				downloadVinylReportCard({
-					version: (data && data.version) || '0.1.20',
+					t: t,
+					version: (data && data.version) || PLUGIN_VERSION,
 					todayKey: todayKey,
 					topModel: groupRows.length > 0 ? groupRows[0].key : '—',
 					weightedText: fmtMetric(mainVal, metric),
@@ -2054,8 +869,8 @@ function NetEaseStatsSectionInner(props) {
 	var filterBar = react.createElement('div', { style: S.filterBar },
 		react.createElement('span', null, t('filterPrefix')),
 		!hasFilter ? react.createElement('span', null, t('filterEmpty')) : null,
-		selDate ? react.createElement('button', { style: S.filterChip, onClick: function () { setSelDate(''); } }, '日期 ' + selDate + ' ×') : null,
-		selModel ? react.createElement('button', { style: S.filterChip, onClick: function () { setSelModel(''); } }, '曲目 ' + selModel + ' ×') : null,
+		selDate ? react.createElement('button', { style: S.filterChip, onClick: function () { setSelDate(''); } }, fmtTpl(t('chipDate'), { v: selDate })) : null,
+		selModel ? react.createElement('button', { style: S.filterChip, onClick: function () { setSelModel(''); } }, fmtTpl(t('chipModel'), { v: selModel })) : null,
 		hasFilter ? react.createElement('button', { style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: '#EC4141', cursor: 'pointer', fontSize: '12px' }, onClick: function () { setSelDate(''); setSelModel(''); } }, t('clearFilter')) : null
 	);
 
@@ -2063,22 +878,22 @@ function NetEaseStatsSectionInner(props) {
 		react.createElement('div', { style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t(mainLabelKey)),
 			react.createElement('div', { style: S.kpiVal }, fmtMetric(mainVal, metric)),
-			react.createElement('div', { style: S.kpiSub }, '新谱 ' + fmtTok(totUnc) + ' · 复用 ' + fmtTok(totCR) + ' · 输出 ' + fmtTok(totOut))
+			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiMainSub'), { unc: fmtTok(totUnc), cr: fmtTok(totCR), out: fmtTok(totOut) }))
 		),
 		react.createElement('div', { style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t('kpiHitRate')),
 			react.createElement('div', { style: Object.assign({}, S.kpiVal, { color: '#22A06B' }) }, avgHitRate.toFixed(2) + '%'),
-			react.createElement('div', { style: S.kpiSub }, '总乐谱 ' + fmtTok(totIn) + (totReas > 0 ? ' · 编曲思考 ' + fmtTok(totReas) : ''))
+			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiHitSubIn'), { n: fmtTok(totIn) }) + (totReas > 0 ? fmtTpl(t('kpiHitSubReas'), { n: fmtTok(totReas) }) : ''))
 		),
 		react.createElement('div', { style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t('kpiActive')),
-			react.createElement('div', { style: S.kpiVal }, activeDaysCount + ' 天'),
-			react.createElement('div', { style: S.kpiSub }, '单日高峰 ' + peakDay.date + ' (' + fmtMetric(peakDay.val, metric) + ')')
+			react.createElement('div', { style: S.kpiVal }, fmtTpl(t('kpiDaysVal'), { n: activeDaysCount })),
+			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiPeakSub'), { date: peakDay.date, val: fmtMetric(peakDay.val, metric) }))
 		),
 		react.createElement('div', { style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t('kpiScope')),
-			react.createElement('div', { style: S.kpiVal }, meta.mainSessionCount + ' 主专辑'),
-			react.createElement('div', { style: S.kpiSub }, '共 ' + meta.attributedSessions + ' 张专辑 · 含 ' + meta.subagentSessionCount + ' 支伴奏子 Agent')
+			react.createElement('div', { style: S.kpiVal }, fmtTpl(t('kpiMainAlbumVal'), { n: meta.mainSessionCount })),
+			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiScopeSub'), { total: meta.attributedSessions, sub: meta.subagentSessionCount }))
 		)
 	);
 
@@ -2092,8 +907,8 @@ function NetEaseStatsSectionInner(props) {
 		),
 		react.createElement('p', { style: S.cardSub }, t('secDailyHint')),
 		chartTab === 'grid'
-			? react.createElement(HeatmapGrid, { days: heatmapDays, metric: metric, selectedDate: selDate, onSelectDate: setSelDate, streakDays: streakDays, avgPerActiveDay: avgPerActiveDay })
-			: react.createElement(Trend14Chart, { days: heatmapDays, selectedDate: selDate, onSelectDate: setSelDate })
+			? react.createElement(HeatmapGrid, { t: t, days: heatmapDays, metric: metric, selectedDate: selDate, onSelectDate: setSelDate, streakDays: streakDays, avgPerActiveDay: avgPerActiveDay })
+			: react.createElement(Trend14Chart, { t: t, days: heatmapDays, selectedDate: selDate, onSelectDate: setSelDate })
 	);
 
 	var modelCard = react.createElement('div', { style: S.cardBox },
@@ -2122,7 +937,7 @@ function NetEaseStatsSectionInner(props) {
 					react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '5px', fontSize: '12.5px' } },
 						react.createElement('strong', { style: { color: isPicked ? '#EC4141' : 'var(--dsw-alias-label-primary)' } }, g.key),
 						react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '10px', fontVariantNumeric: 'tabular-nums', fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } },
-							react.createElement('span', null, fmtInt(g.requests) + '次演奏'),
+							react.createElement('span', null, fmtTpl(t('modelPlays'), { n: fmtInt(g.requests) })),
 							react.createElement('span', null, g.hitRate + '%'),
 							react.createElement('strong', { style: { color: 'var(--dsw-alias-label-primary)' } }, fmtMetric(g.val, metric)),
 							react.createElement('span', null, g.share + '%'),
@@ -2173,7 +988,7 @@ function NetEaseStatsSectionInner(props) {
 				var barBg = isPeak ? '#EC4141' : (val > 0 ? (isNight ? 'rgba(236,65,65,0.52)' : 'rgba(236,65,65,0.32)') : 'var(--dsw-alias-bg-layer-3, #ECECEF)');
 				return react.createElement('div', {
 					key: h,
-					title: String(h).padStart(2, '0') + ':00 · ' + fmtTok(val) + ' tok · ' + fmtInt(hReqs[h]) + ' 次演奏',
+					title: fmtTpl(t('hourlyTooltip'), { h: String(h).padStart(2, '0'), tok: fmtTok(val), req: fmtInt(hReqs[h]) }),
 					style: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-end', height: '100%', gap: '4px' }
 				},
 					react.createElement('div', { style: { width: '100%', height: pctH + '%', minHeight: '3px', borderRadius: '4px 4px 1px 1px', background: barBg, transition: 'height 0.2s ease' } }),
@@ -2191,7 +1006,7 @@ function NetEaseStatsSectionInner(props) {
 		}
 	},
 		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || '0.1.20')),
+			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || PLUGIN_VERSION)),
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error
@@ -2213,468 +1028,14 @@ function NetEaseStatsSectionInner(props) {
 	);
 }
 
-function SidebarRhythmIcon(props) {
-	var size = (props && Number(props.size)) || 16;
-	return react.createElement(VinylDiscSvg, { size: size, spin: Boolean(props && props.active) });
-}
-
-function PluginBundleConfigCardInner(props) {
-	var t = (props && typeof props.t === 'function') ? props.t : function (k) { return LOCALE_ZH[k] || k; };
-	var cfgState = react.useState(function () {
-		return (sharedPayload && sharedPayload.config) || { statsEnabled: true, capsuleEnabled: true, autoUpdateCheck: true, mergeSaveTokenPill: true };
-	});
-	var cfg = cfgState[0];
-	var setCfg = cfgState[1];
-	var busyState = react.useState(false);
-	var busy = busyState[0];
-	var setBusy = busyState[1];
-	var updState = react.useState(null);
-	var upd = updState[0];
-	var setUpd = updState[1];
-	var updBusyState = react.useState(false);
-	var updBusy = updBusyState[0];
-	var setUpdBusy = updBusyState[1];
-	var copiedState = react.useState('');
-	var copied = copiedState[0];
-	var setCopied = copiedState[1];
-
-	var checkUpd = function (force) {
-		if (typeof fetch !== 'function') return;
-		setUpdBusy(true);
-		fetch('/netease-red/update-check', force ? { headers: { 'x-ncm-force': '1' } } : void 0)
-			.then(function (r) { return r.ok ? r.json() : null; })
-			.then(function (j) { if (j) setUpd(j); })
-			.catch(function () {})
-			.finally(function () { setUpdBusy(false); });
-	};
-
-	react.useEffect(function () {
-		var alive = true;
-		fetchStatsShared(false).then(function (json) {
-			if (alive && json && json.config) setCfg(json.config);
-		}).catch(function () {});
-		checkUpd(false);
-		return function () { alive = false; };
-	}, []);
-
-	var applyPatch = function (patch) {
-		var next = Object.assign({}, cfg, patch);
-		setCfg(next);
-		setBusy(true);
-		syncSaveTokenStrip(computeShouldHideSaveToken(next));
-		syncOfficialContextPill(computeShouldHideOfficialCtx(next));
-		syncThemeAppearance(next.appearance);
-		ncmSoundEnabled = Boolean(next.soundEnabled);
-		if (sharedPayload) sharedPayload = Object.assign({}, sharedPayload, { config: next });
-		fetch('/netease-red/config', {
-			method: 'POST',
-			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify(patch)
-		})
-			.then(function (r) { return r.ok ? r.json() : null; })
-			.then(function (res) {
-				if (res && res.config) {
-					setCfg(res.config);
-					if (sharedPayload) sharedPayload = Object.assign({}, sharedPayload, { config: res.config });
-				}
-				if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('ncm-stats-config-changed'));
-			})
-			.catch(function () {})
-			.finally(function () { setBusy(false); });
-	};
-
-	var rowCss = {
-		display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '16px',
-		padding: '10px 0', borderBottom: '1px solid var(--dsw-alias-border-l1, #ECECEF)'
-	};
-	var toggleBtn = function (on, onClick) {
-		return react.createElement('button', {
-			type: 'button',
-			disabled: busy,
-			onClick: onClick,
-			style: {
-				minWidth: '58px', padding: '4px 12px', borderRadius: '999px', fontSize: '12px', fontWeight: '600',
-				cursor: 'pointer', border: on ? '1px solid #EC4141' : '1px solid var(--dsw-alias-border-l2)',
-				background: on ? '#EC4141' : 'var(--dsw-alias-bg-layer-2)',
-				color: on ? '#FFFFFF' : 'var(--dsw-alias-label-secondary)'
-			}
-		}, on ? 'ON' : 'OFF');
-	};
-
-	return react.createElement('div', { style: { fontSize: '13px', color: 'var(--dsw-alias-label-primary)' } },
-		react.createElement('div', { style: rowCss },
-			react.createElement('div', null,
-				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgStatsLabel')),
-				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgStatsDesc'))
-			),
-			toggleBtn(cfg.statsEnabled !== false, function () { applyPatch({ statsEnabled: cfg.statsEnabled === false }); })
-		),
-		react.createElement('div', { style: rowCss },
-			react.createElement('div', null,
-				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgPillLabel')),
-				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgPillDesc'))
-			),
-			toggleBtn(cfg.capsuleEnabled !== false, function () {
-				var nextOn = cfg.capsuleEnabled === false;
-				applyPatch({ capsuleEnabled: nextOn, mergeSaveTokenPill: nextOn });
-			})
-		),
-		react.createElement('div', { style: rowCss },
-			react.createElement('div', null,
-				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgAppearanceLabel')),
-				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgAppearanceDesc'))
-			),
-			react.createElement('div', { style: S.segBox },
-				[['light', t('themeLight')], ['dark', t('themeDark')], ['auto', t('themeAuto')]].map(function (opt) {
-					var activeMode = (cfg.appearance === 'light' || cfg.appearance === 'dark') ? cfg.appearance : 'auto';
-					return react.createElement('button', {
-						key: opt[0], type: 'button', disabled: busy,
-						style: S.segItem(activeMode === opt[0]),
-						onClick: function () { applyPatch({ appearance: opt[0] }); }
-					}, opt[1]);
-				})
-			)
-		),
-		react.createElement('div', { style: rowCss },
-			react.createElement('div', null,
-				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgSoundLabel')),
-				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgSoundDesc'))
-			),
-			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
-				react.createElement('button', { type: 'button', style: S.btn, onClick: function () { playNcmCompletionChime(); } }, '♪ ' + t('soundTest')),
-				toggleBtn(Boolean(cfg.soundEnabled), function () { applyPatch({ soundEnabled: !cfg.soundEnabled }); })
-			)
-		),
-		react.createElement('div', { style: rowCss },
-			react.createElement('div', null,
-				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgUpdLabel')),
-				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgUpdDesc'))
-			),
-			toggleBtn(cfg.autoUpdateCheck !== false, function () { applyPatch({ autoUpdateCheck: cfg.autoUpdateCheck === false }); })
-		),
-		react.createElement('div', { style: rowCss },
-			react.createElement('div', null,
-				react.createElement('div', { style: { fontWeight: '600', display: 'inline-flex', alignItems: 'center', gap: '8px' } },
-					t('cfgUpdateRowLabel'),
-					upd && upd.hasUpdate
-						? react.createElement('span', { style: { padding: '1px 7px', borderRadius: '999px', background: 'rgba(236,65,65,0.14)', color: '#EC4141', fontSize: '11px' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
-						: (upd && !upd.error ? react.createElement('span', { style: { color: '#22A06B', fontSize: '11.5px', fontWeight: '500' } }, '✓ v' + upd.currentVersion + ' ' + t('latestLabel')) : null)
-				),
-				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } },
-					upd && upd.hasUpdate ? upd.tgzUrl : 'GitHub Releases · fsk2142/dsh-theme-netease-red'
-				)
-			),
-			react.createElement('div', { style: { display: 'inline-flex', flexWrap: 'wrap', gap: '6px' } },
-				upd && upd.hasUpdate ? react.createElement('button', {
-					type: 'button', style: S.btnRed,
-					onClick: function () { if (typeof window !== 'undefined' && typeof window.open === 'function') window.open(upd.tgzUrl, '_blank'); }
-				}, t('cfgDownloadTgz')) : null,
-				react.createElement('button', {
-					type: 'button', style: S.btn,
-					onClick: function () {
-						var link = (upd && upd.tgzUrl) || 'https://github.com/fsk2142/dsh-theme-netease-red/releases/latest/download/dsh-theme-netease-red.tgz';
-						if (typeof navigator !== 'undefined' && navigator.clipboard) navigator.clipboard.writeText(link).catch(function () {});
-						setCopied('tgz'); setTimeout(function () { setCopied(''); }, 1800);
-					}
-				}, copied === 'tgz' ? t('copied') : t('copyTgz')),
-				react.createElement('button', {
-					type: 'button', style: S.btn, disabled: updBusy,
-					onClick: function () { checkUpd(true); }
-				}, updBusy ? t('checkingUpdate') : t('checkUpdateNow'))
-			)
-		),
-		react.createElement('div', { style: Object.assign({}, rowCss, { borderBottom: 'none' }) },
-			react.createElement('div', null,
-				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgDiagLabel')),
-				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgDiagDesc'))
-			),
-			react.createElement('button', { type: 'button', style: S.btn, onClick: function () { downloadDiagLog(null); } }, t('exportDiag'))
-		)
-	);
-}
-
-function PluginBundleConfigCard(props) {
-	try { return PluginBundleConfigCardInner(props); } catch (_) { return null; }
-}
-
 function NetEaseStatsSection(props) {
 	try {
 		return NetEaseStatsSectionInner(props);
 	} catch (err) {
+		var tFn = (props && typeof props.t === 'function') ? props.t : function (k) { return LOCALE_ZH[k] || k; };
 		return react && typeof react.createElement === 'function'
-			? react.createElement('div', { style: { padding: '12px', fontSize: '13px', color: '#EC4141' } }, 'Token 统计看板渲染受限：' + String(err))
+			? react.createElement('div', { style: { padding: '12px', fontSize: '13px', color: '#EC4141' } }, tFn('renderError') + String(err))
 			: null;
-	}
-}
-
-function fmtSec(ms) {
-	if (!ms || ms <= 0) return '—';
-	var s = ms / 1000;
-	return s >= 100 ? Math.round(s) + 's' : (Math.round(s * 100) / 100).toFixed(2) + 's';
-}
-
-function fmtSpeed(v) {
-	return v && v > 0 ? v.toFixed(1) + ' tok/s' : '—';
-}
-
-// 挂载于官方 conversation.composer.dock 的内联实时遥测胶囊（完整双语、按 sessionId 精确拉取 /netease-red/live）
-function ComposerTelemetryPillInner(props) {
-	var t = (props && typeof props.t === 'function') ? props.t : function (k) { return LOCALE_ZH[k] || k; };
-	var sessionId = props && props.sessionId ? String(props.sessionId) : '';
-	var liveState = react.useState(null);
-	var liveResp = liveState[0];
-	var setLiveResp = liveState[1];
-	var pinnedState = react.useState(false);
-	var pinned = pinnedState[0];
-	var setPinned = pinnedState[1];
-	var hoveredState = react.useState(false);
-	var hovered = hoveredState[0];
-	var setHovered = hoveredState[1];
-	var wrapRef = react.useRef ? react.useRef(null) : { current: null };
-	var leaveTimerRef = react.useRef ? react.useRef(null) : { current: null };
-	var stState = react.useState(function () { return saveTokenData; });
-	var stInfo = stState[0];
-	var setStInfo = stState[1];
-
-	react.useEffect(function () {
-		var alive = true;
-		var currentMs = 6000;
-		var timer = null;
-		// 仅在 sessionId 变化时清空旧会话显示，绝不因流式状态变化反复清空或重跑 effect
-		ncmCurrentSessionId = sessionId;
-		syncStreamingState(false);
-		scanNcmDomEnhancements();
-		var switchHealTimer = setTimeout(function () { if (alive) scanNcmDomEnhancements(); }, 120);
-		setLiveResp(null);
-		var pull = function () {
-			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-			fetchLiveSession(sessionId).then(function (json) {
-				if (!alive || !json) return;
-				setLiveResp(json);
-				if (json.config) {
-					ncmSoundEnabled = Boolean(json.config.soundEnabled);
-					syncThemeAppearance(json.config.appearance);
-				}
-				var streaming = Boolean(json.session && json.session.telemetry && json.session.telemetry.streaming);
-				var hasComposerNow = typeof document !== 'undefined' && typeof document.querySelector === 'function' && Boolean(document.querySelector('[data-composer-card]'));
-				syncStreamingState(hasComposerNow && streaming, 'live');
-				if (Array.isArray(json.activeSessionIds)) {
-					var prevKey = ncmActiveSessionIds.join(',');
-					var nextKey = json.activeSessionIds.join(',');
-					ncmActiveSessionIds = json.activeSessionIds;
-					if (nextKey !== prevKey || ncmActiveSessionIds.length > 0) {
-						scanNcmDomEnhancements();
-					}
-				}
-				var nextMs = streaming ? 1500 : 6000;
-				if (nextMs !== currentMs) {
-					if (timer !== null) clearInterval(timer);
-					currentMs = nextMs;
-					timer = setInterval(pull, currentMs);
-				}
-				var shouldHide = computeShouldHideSaveToken(json.config);
-				syncSaveTokenStrip(shouldHide);
-				syncOfficialContextPill(computeShouldHideOfficialCtx(json.config));
-				if (shouldHide) {
-					fetchSaveTokenSummary().then(function (st) { if (alive && st) setStInfo(st); });
-				}
-			});
-		};
-		timer = setInterval(pull, currentMs);
-		pull();
-		var onCfg = function () { pull(); };
-		var onVis = function () { if (typeof document !== 'undefined' && document.visibilityState === 'visible') pull(); };
-		if (typeof window !== 'undefined') window.addEventListener('ncm-stats-config-changed', onCfg);
-		if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis);
-		return function () {
-			alive = false;
-			clearTimeout(switchHealTimer);
-			if (timer !== null) clearInterval(timer);
-			if (typeof window !== 'undefined') window.removeEventListener('ncm-stats-config-changed', onCfg);
-			if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis);
-		};
-	}, [sessionId]);
-
-	react.useEffect(function () {
-		if (!pinned || typeof document === 'undefined') return;
-		var onDocClick = function (e) {
-			if (wrapRef.current && typeof wrapRef.current.contains === 'function' && !wrapRef.current.contains(e.target)) {
-				setPinned(false);
-			}
-		};
-		document.addEventListener('click', onDocClick);
-		return function () { document.removeEventListener('click', onDocClick); };
-	}, [pinned]);
-
-	var cfg = (liveResp && liveResp.config) || (sharedPayload && sharedPayload.config) || { statsEnabled: true, capsuleEnabled: true, mergeSaveTokenPill: true };
-	var shouldHideSt = computeShouldHideSaveToken(cfg);
-	if ((liveResp && liveResp.enabled === false) || cfg.statsEnabled === false || cfg.capsuleEnabled === false) {
-		syncSaveTokenStrip(false);
-		syncOfficialContextPill(false);
-		return null;
-	}
-
-	var curSess = (liveResp && liveResp.session) || null;
-	var hasUsage = Boolean(curSess && curSess.hasUsage);
-	var limit = (curSess && curSess.contextLimit) || 128000;
-	var ctxTokens = hasUsage ? (curSess.contextTokens || 0) : 0;
-	var ctxPct = limit > 0 ? Math.min(100, Math.round((ctxTokens / limit) * 100)) : 0;
-	var avgCache = hasUsage ? Number(curSess.cacheHitPercent || 0) : 0;
-	var tel = (hasUsage && curSess.telemetry) || null;
-
-	var showPop = pinned || hovered;
-	var rowStyle = { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginBottom: '7px', fontSize: '12px' };
-	var labelStyle = { color: 'var(--dsw-alias-label-tertiary, #737373)', whiteSpace: 'nowrap' };
-	var valStyle = { fontFamily: 'var(--ds-font-family-code, monospace)', fontVariantNumeric: 'tabular-nums', color: 'var(--dsw-alias-label-primary, #262626)', fontWeight: '600', whiteSpace: 'nowrap' };
-
-	var popoverNode = showPop ? react.createElement('div', {
-		className: 'ncm-capsule-popover',
-		onClick: function (e) { e.stopPropagation(); }
-	},
-		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingBottom: '8px', marginBottom: '9px', borderBottom: '1px solid var(--dsw-alias-border-l1, #ECECEF)' } },
-			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } },
-				react.createElement(VinylDiscSvg, { size: 16, spin: true }),
-				react.createElement('strong', { style: { fontSize: '13.5px', color: 'var(--dsw-alias-label-primary)' } }, t('popCurrentTurn')),
-				tel && tel.streaming ? react.createElement('span', { style: { padding: '1px 6px', borderRadius: '99px', fontSize: '10.5px', background: 'rgba(236,65,65,0.14)', color: '#EC4141', fontWeight: '600' } }, t('popStreamingBadge')) : null
-			),
-			react.createElement('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)', fontVariantNumeric: 'tabular-nums' } },
-				tel
-					? fmtTpl(t('popTurnMeta'), { turn: tel.turnIndex, steps: tel.turnSteps, sec: tel.totalMs > 0 ? Math.round(tel.totalMs / 1000) + 's' : '—' })
-					: t('popWaitingTurn')
-			)
-		),
-		react.createElement('div', { style: rowStyle },
-			react.createElement('span', { style: labelStyle }, t('popSpeed')),
-			react.createElement('span', { style: valStyle }, t('popStreamSpeed') + ' ' + fmtSpeed(tel && tel.streamTokPerSec) + '  |  ' + t('popE2eSpeed') + ' ' + fmtSpeed(tel && tel.e2eTokPerSec))
-		),
-		react.createElement('div', { style: rowStyle },
-			react.createElement('span', { style: labelStyle }, t('popLatency')),
-			react.createElement('span', { style: valStyle }, 'TTFT ' + fmtSec(tel && tel.ttftMs) + '  |  ' + t('popStreamDur') + ' ' + fmtSec(tel && tel.streamMs) + '  |  ' + t('popTotalDur') + ' ' + fmtSec(tel && tel.totalMs))
-		),
-		react.createElement('div', { style: rowStyle },
-			react.createElement('span', { style: labelStyle }, t('popNetDelta')),
-			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
-				react.createElement('span', { style: valStyle }, tel ? ('+' + fmtTok(tel.turnNetDelta)) : '—'),
-				react.createElement('span', {
-					style: {
-						padding: '1px 8px', borderRadius: '6px', fontSize: '11.5px', fontWeight: '600',
-						border: '1px solid ' + ((tel && tel.turnCacheHitPercent >= 50) ? 'rgba(34,160,107,0.35)' : 'rgba(236,65,65,0.35)'),
-						background: (tel && tel.turnCacheHitPercent >= 50) ? 'rgba(34,160,107,0.12)' : 'rgba(236,65,65,0.12)',
-						color: (tel && tel.turnCacheHitPercent >= 50) ? '#22A06B' : '#EC4141',
-						fontVariantNumeric: 'tabular-nums'
-					}
-				}, t('popCacheRate') + ' ' + (tel ? tel.turnCacheHitPercent.toFixed(2) : '0.00') + '%')
-			)
-		),
-		react.createElement('div', { style: Object.assign({}, rowStyle, { marginBottom: '10px' }) },
-			react.createElement('span', { style: labelStyle }, t('popOutputRatio')),
-			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '11.5px', fontVariantNumeric: 'tabular-nums' } },
-				react.createElement('span', { style: { color: '#EC4141', fontWeight: '600' } }, t('popReasoning') + ' ' + (tel ? tel.reasoningPercent : 0) + '%'),
-				react.createElement('div', { style: { width: '92px', height: '7px', borderRadius: '99px', background: 'var(--dsw-alias-bg-layer-3, #EFEFF2)', overflow: 'hidden', display: 'flex' } },
-					tel && tel.reasoningPercent > 0 ? react.createElement('div', { style: { width: tel.reasoningPercent + '%', background: '#EC4141' } }) : null,
-					react.createElement('div', { style: { width: (tel ? tel.contentPercent : 100) + '%', background: '#3B8B88' } })
-				),
-				react.createElement('span', { style: { color: '#3B8B88', fontWeight: '600' } }, t('popContent') + ' ' + (tel ? tel.contentPercent : 100) + '%')
-			)
-		),
-		(shouldHideSt && stInfo)
-			? react.createElement('div', { style: Object.assign({}, rowStyle, { marginBottom: '10px' }) },
-				react.createElement('span', { style: labelStyle }, t('popSaverEngine')),
-				react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
-					react.createElement('span', { style: Object.assign({}, valStyle, { color: '#22A06B' }) }, fmtTpl(t('popSavedText'), { n: fmtTok(stInfo.avoidedTokens) })),
-					react.createElement('span', { style: { padding: '1px 7px', borderRadius: '6px', fontSize: '11px', background: 'rgba(34,160,107,0.12)', color: '#22A06B', fontWeight: '600' } }, fmtTpl(t('popCompressedText'), { n: fmtInt(stInfo.compressed) }))
-				)
-			)
-			: null,
-		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 0', borderTop: '1px solid var(--dsw-alias-border-l1, #ECECEF)', borderBottom: '1px solid var(--dsw-alias-border-l1, #ECECEF)', marginBottom: '8px' } },
-			react.createElement('strong', { style: { fontSize: '13px', color: 'var(--dsw-alias-label-primary)' } }, t('popTokenUsage')),
-			react.createElement('strong', { style: valStyle }, curSess && curSess.totalTokens > 0 ? (fmtInt(curSess.totalTokens) + ' tok') : '—')
-		),
-		react.createElement('div', { style: rowStyle },
-			react.createElement('span', { style: labelStyle }, t('popCacheHit')),
-			react.createElement('span', { style: Object.assign({}, valStyle, { color: avgCache >= 50 ? '#22A06B' : '#EC4141' }) }, avgCache.toFixed(2) + '%')
-		),
-		react.createElement('div', { style: rowStyle },
-			react.createElement('span', { style: labelStyle }, t('popUncachedIn')),
-			react.createElement('span', { style: valStyle }, curSess ? (fmtInt(curSess.uncachedInputTokens || 0) + ' tok') : '—')
-		),
-		react.createElement('div', { style: rowStyle },
-			react.createElement('span', { style: labelStyle }, t('popCacheRead')),
-			react.createElement('span', { style: valStyle }, curSess ? (fmtInt(curSess.cacheReadTokens || 0) + ' tok') : '—')
-		),
-		react.createElement('div', { style: Object.assign({}, rowStyle, { marginBottom: '9px' }) },
-			react.createElement('span', { style: labelStyle }, t('popOutputTok')),
-			react.createElement('span', { style: valStyle }, curSess ? (fmtInt(curSess.outputTokens || 0) + ' tok') : '—')
-		),
-		react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', paddingTop: '8px', borderTop: '1px solid var(--dsw-alias-border-l1, #ECECEF)', fontSize: '12px', fontVariantNumeric: 'tabular-nums' } },
-			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
-				react.createElement('div', { className: 'ncm-playhead-bar', style: { width: '76px', height: '6px', borderRadius: '99px', background: 'var(--dsw-alias-bg-layer-3, #EFEFF2)', border: '1px solid var(--dsw-alias-border-l2)' } },
-					react.createElement('div', { style: { position: 'relative', height: '100%', width: Math.max(ctxTokens > 0 ? 6 : 0, ctxPct) + '%', background: 'linear-gradient(90deg, #C20C0C, #EC4141)', borderRadius: '99px' } },
-						ctxTokens > 0 ? react.createElement('span', { className: 'ncm-playhead-dot' }) : null
-					)
-				),
-				react.createElement('strong', { style: { color: '#22A06B', whiteSpace: 'nowrap', flexShrink: 0 } }, fmtTok(ctxTokens) + '/' + fmtTok(limit) + ' (' + ctxPct + '%)')
-			),
-			react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } },
-				fmtTpl(t('popTurnsCalls'), { turns: tel ? tel.totalTurns : 0, calls: tel ? tel.totalCalls : 0 }) +
-				(tel && tel.sessionAvgTokPerSec > 0 ? (' · ' + fmtTpl(t('popSessionAvgSpeed'), { v: fmtSpeed(tel.sessionAvgTokPerSec) })) : '')
-			)
-		)
-	) : null;
-
-	var displaySpeed = tel && (tel.streamTokPerSec || tel.e2eTokPerSec);
-	var sessAvgSpeed = tel && tel.sessionAvgTokPerSec > 0 ? tel.sessionAvgTokPerSec : 0;
-	var sessTotalTok = curSess && curSess.totalTokens > 0 ? curSess.totalTokens : 0;
-
-	return react.createElement('div', {
-		className: 'ncm-dock-wrap',
-		ref: wrapRef,
-		'data-plugin': PLUGIN_ID,
-		onMouseEnter: function () {
-			if (leaveTimerRef.current) { clearTimeout(leaveTimerRef.current); leaveTimerRef.current = null; }
-			setHovered(true);
-		},
-		onMouseLeave: function () {
-			if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
-			leaveTimerRef.current = setTimeout(function () { setHovered(false); leaveTimerRef.current = null; }, 140);
-		}
-	},
-		popoverNode,
-		react.createElement('button', {
-			type: 'button',
-			className: 'ncm-capsule-pill',
-			title: t('pillTitle') + (hasUsage && ctxPct >= 85 ? t('pillDiscFullHint') : ''),
-			onClick: function (e) {
-				e.stopPropagation();
-				setPinned(function (v) { return !v; });
-				fetchLiveSession(sessionId).then(function (j) { if (j) setLiveResp(j); });
-			}
-		},
-			react.createElement(VinylDiscSvg, { size: 14, spin: Boolean(tel && tel.streaming), progress: hasUsage ? ctxPct : 0 }),
-			hasUsage
-				? react.createElement('span', { style: { fontWeight: '600', color: '#EC4141' } }, ctxPct + '%')
-				: react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('pillWaiting')),
-			hasUsage && displaySpeed ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
-			hasUsage && displaySpeed ? react.createElement('span', null, displaySpeed.toFixed(0) + ' tok/s') : null,
-			hasUsage && tel ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
-			hasUsage && tel ? react.createElement('span', null, fmtTpl(t('pillTurnsSteps'), { turns: tel.totalTurns, steps: tel.totalSteps || tel.totalCalls })) : null,
-			hasUsage && sessAvgSpeed ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
-			hasUsage && sessAvgSpeed ? react.createElement('span', null, fmtTpl(t('pillAvgSpeed'), { v: sessAvgSpeed.toFixed(0) })) : null,
-			hasUsage && sessTotalTok ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
-			hasUsage && sessTotalTok ? react.createElement('span', null, fmtTok(sessTotalTok) + ' tok') : null,
-			hasUsage ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
-			hasUsage ? react.createElement('span', null, t('pillCache') + ' ' + avgCache.toFixed(2) + '%') : null,
-			(shouldHideSt && stInfo && stInfo.avoidedTokens > 0) ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
-			(shouldHideSt && stInfo && stInfo.avoidedTokens > 0) ? react.createElement('span', { style: { color: '#22A06B', fontWeight: '600' } }, t('pillSaved') + ' ' + fmtTok(stInfo.avoidedTokens)) : null
-		)
-	);
-}
-
-function ComposerTelemetryPill(props) {
-	try {
-		return ComposerTelemetryPillInner(props);
-	} catch (_) {
-		return null;
 	}
 }
 
@@ -2726,7 +1087,6 @@ function apply(ctx) {
 			}, PLUGIN_ID + ': locale dictionaries');
 
 			var t = sCtx.locale.bind(NS);
-			// 像 dsh-context 一样注册到左侧「新会话」下方的全局面板列表（不再占用设置侧栏）
 			sCtx.slots.inject('sidebar.panellist', function () {
 				return sCtx.slots.register({
 					name: 'sidebar.panellist',
@@ -2744,7 +1104,6 @@ function apply(ctx) {
 					inject: function () { return { t: t }; }
 				}, NetEaseStatsSection);
 			});
-			// 将插件开关设置挂载到「插件 → dsh-theme-netease-red」详情页（与官方版本更新区紧邻）
 			sCtx.slots.inject('plugins.bundle.config', function () {
 				return sCtx.slots.register({
 					name: 'plugins.bundle.config',

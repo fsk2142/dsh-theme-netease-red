@@ -1,6 +1,7 @@
 /**
- * 自动化验收测试（v0.1.7 全面修复验收）：
- * 覆盖全部 P0 (1-4)、P1 (5-9)、P2 (10-17) 及「流式速度 vs 端到端速度区分」断言。
+ * dsh-theme-netease-red 自动化验收测试套件：
+ * 覆盖宿主统计聚合与 DST 夏令时、实时流式遥测、安全围栏与有界缓存、
+ * 客户端双语渲染、Hooks 防死循环、DOM 增强器与原型补丁完整卸载还原。
  */
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
@@ -21,13 +22,14 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.20', 'package.json version 应为 0.1.20');
+assert.equal(pkg.version, '0.1.21', 'package.json version 应为 0.1.21');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
 assert.equal(pkg.icon, './icon.svg');
 assert.equal(pkg.dsh.icon, './icon.svg');
 assert.equal(pkg.exports['./icon'], './icon.svg');
+assert.equal(pkg.exports['./cordis.patch.yml'], './cordis.patch.yml', 'package.json exports 应导出 ./cordis.patch.yml');
 
 // P1-8: engines.dsh 放宽至覆盖未来版本及更高版本预发布
 assert.ok(pkg.engines && typeof pkg.engines.dsh === 'string');
@@ -644,7 +646,7 @@ rejectReason = null;
 // 诊断日志端点校验：返回版本、缓存大小与有界日志数组，不含敏感内容
 const diagRes = await invokeReq('/netease-red/diag');
 assert.equal(diagRes.status, 200, '/netease-red/diag 应返回 200');
-assert.equal(diagRes.json.version, '0.1.20');
+assert.equal(diagRes.json.version, pkg.version);
 assert.ok(Array.isArray(diagRes.json.logs) && diagRes.json.logs.length > 0, '/netease-red/diag 应记录启动与聚合诊断日志');
 assert.ok(diagRes.json.caches && typeof diagRes.json.caches.liveStreamMapSize === 'number');
 
@@ -883,6 +885,12 @@ for (const key of ['popCurrentTurn', 'popSpeed', 'popStreamSpeed', 'popE2eSpeed'
 	assert.ok(enDict[key], `LOCALE_EN 缺少 ${key}`);
 	assert.ok(!/[\u4e00-\u9fa5]/.test(enDict[key]), `P2-14: LOCALE_EN.${key} 不应包含硬编码中文`);
 }
+// 英文双语全量字典校验：中英键集合严格一致且 LOCALE_EN 零中文字符
+assert.deepEqual(Object.keys(enDict).sort(), Object.keys(zhDict).sort(), 'LOCALE_EN 与 LOCALE_ZH 的词条键集合必须严格一致');
+for (const [k, v] of Object.entries(enDict)) {
+	assert.ok(typeof v === 'string' && v.length > 0, `LOCALE_EN.${k} 不应为空`);
+	assert.ok(!/[\u4e00-\u9fa5]/.test(v), `LOCALE_EN.${k} 存在残留中文: ${v}`);
+}
 
 // 看板渲染
 assert.equal(registeredSlots.has('settings.section'), false, '不再占用设置页侧栏，应迁移至左侧全局面板列表');
@@ -899,6 +907,16 @@ assert.ok(bundleCfgTree.includes('启用律动统计') && bundleCfgTree.includes
 const settingsTree = JSON.stringify(registeredSlots.get('main').comp({ t: (k) => zhDict[k] || k }));
 assert.ok(settingsTree.includes('DeepSeek-V4.1-Flash'), '横向模型条应渲染 DeepSeek-V4.1-Flash');
 assert.ok(settingsTree.includes('"type":"svg"'), '26 周贡献网格 SVG 应成功渲染');
+for (const zhFrag of ['次演奏', '新谱 ', '复用 ', '输出 ', '主专辑', '当前连续创作', '窗口内日均律动', '"少"', '"多"']) {
+	assert.ok(settingsTree.includes(zhFrag), `中文看板展示应完整保留「${zhFrag}」`);
+}
+
+// 英文界面全量渲染零中文泄漏校验（看板 + 插件配置卡）
+const settingsTreeEn = JSON.stringify(registeredSlots.get('main').comp({ t: (k) => enDict[k] || k }));
+assert.ok(settingsTreeEn.includes('DeepSeek-V4.1-Flash'), '英文看板应正常渲染模型数据');
+assert.ok(!/[\u4e00-\u9fa5]/.test(settingsTreeEn), '英文环境下律动统计看板不得包含任何残留硬编码中文');
+const bundleCfgTreeEn = JSON.stringify(registeredSlots.get('plugins.bundle.config').comp({ t: (k) => enDict[k] || k }));
+assert.ok(bundleCfgTreeEn.includes('Enable Rhythm Stats') && !/[\u4e00-\u9fa5]/.test(bundleCfgTreeEn), '英文环境下插件详情页配置卡不得包含任何残留硬编码中文');
 
 // P0-2: 新会话无数据时，底栏胶囊应显示「等待首次用量」且绝不回退到旧会话
 const dockWaitingZh = JSON.stringify(registeredSlots.get('conversation.composer.dock').comp({
@@ -958,9 +976,22 @@ assert.ok(!/[\u4e00-\u9fa5]/.test(dockWaitingEn), 'P2-14: 英文环境底栏胶�
 	assert.equal(rootAttrs2.has('data-ncm-hide-official-ctx'), false, '隐藏本插件胶囊时必须同步释放 data-ncm-hide-official-ctx，恢复官方上下文占用环');
 }
 
-// 清理校验：src/client/stats-ui.js 注释中也不再残留 ContextRingSvg
-const statsUiSrc = readFileSync(join(root, 'src/client/stats-ui.js'), 'utf8');
-assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残留死代码 ContextRingSvg 名称');
+// 清理与模块化校验：全部 6 个拆分后的客户端源码与宿主源码不含死代码 ContextRingSvg 与散落硬编码版本号
+const clientSrcFiles = [
+	'src/client/theme.js',
+	'src/client/locale.js',
+	'src/client/dom-enhancer.js',
+	'src/client/telemetry-pill.js',
+	'src/client/plugin-config-card.js',
+	'src/client/stats-ui.js'
+];
+for (const rel of clientSrcFiles) {
+	const src = readFileSync(join(root, rel), 'utf8');
+	assert.ok(!src.includes('ContextRingSvg'), `${rel} 中不应残留死代码 ContextRingSvg 名称`);
+	assert.ok(!src.includes(`'${pkg.version}'`) && !src.includes(`"${pkg.version}"`), `${rel} 不应硬编码版本号，应通过 PLUGIN_VERSION 构建期注入`);
+}
+assert.ok(!hostSrcCheck.includes(`'${pkg.version}'`) && !hostSrcCheck.includes(`"${pkg.version}"`), 'src/index.js 不应硬编码版本号，应通过 __PLUGIN_VERSION__ 构建期注入');
+assert.ok(!existsSync(join(root, 'dsh-theme-netease-red-0.1.16.tgz')), '根目录不应残留旧版 .tgz 打包产物');
 
 // =========================================================================
 // P0 回归测试：真实有状态 React Hooks 运行时验证流式期间绝不触发渲染/请求死循环
@@ -1364,6 +1395,52 @@ assert.ok(!statsUiSrc.includes('ContextRingSvg'), '源码注释中也不应残�
 		for (const fn of cleanupFns) fn();
 		assert.equal(Object.getOwnPropertyDescriptor(FakeNode.prototype, 'nodeValue').set, origNvSet, 'v0.1.17: 卸载插件后必须完整还原 Node.prototype.nodeValue');
 		assert.equal(FakeElement.prototype.setAttribute, origSetAttr, 'v0.1.17: 卸载插件后必须完整还原 Element.prototype.setAttribute');
+
+		// 回归校验：无 MutationObserver 环境早退分支下，卸载插件仍必须完整还原全部 5 项原型/方法补丁
+		const origCreateText = (d) => ({ nodeType: 3, nodeValue: d });
+		const origCharDataSet = Object.getOwnPropertyDescriptor(FakeCharData.prototype, 'data').set;
+		const origTextContentSet = Object.getOwnPropertyDescriptor(FakeNode.prototype, 'textContent').set;
+		let loadedNoMo = null;
+		const sbNoMo = {
+			Node: FakeNode,
+			CharacterData: FakeCharData,
+			Element: FakeElement,
+			window: { __ModuleLoader__: { load: (e) => { loadedNoMo = e; } }, addEventListener: () => {}, removeEventListener: () => {} },
+			document: {
+				visibilityState: 'visible',
+				documentElement: { setAttribute: () => {}, removeAttribute: () => {} },
+				head: { appendChild: () => {} },
+				body: { appendChild: () => {} },
+				createElement: () => ({ dataset: {}, style: {}, setAttribute: () => {}, appendChild: () => {}, remove: () => {} }),
+				createTextNode: origCreateText,
+				querySelectorAll: () => [],
+				addEventListener: () => {}, removeEventListener: () => {}
+			},
+			localStorage: { getItem: () => null, setItem: () => {} },
+			fetch: async () => ({ ok: false, status: 500, headers: { get: () => '' }, json: async () => ({}) }),
+			setInterval: () => 1, clearInterval: () => {},
+			setTimeout: () => 1, clearTimeout: () => {},
+			CustomEvent: class {}
+		};
+		vm.runInNewContext(clientCode, sbNoMo);
+		const expNoMo = loadedNoMo.factory(() => reactMock);
+		const cleanupsNoMo = [];
+		const ctxNoMo = {
+			theme: { overrideTokens: () => () => {} },
+			locale: { register: () => () => {}, bind: () => (k) => k },
+			slots: { inject: (_s, fn) => fn(), register: () => () => {} },
+			inject: (_d, cb) => cb(ctxNoMo),
+			effect: (fn) => { const r = fn(); if (typeof r === 'function') cleanupsNoMo.push(r); }
+		};
+		expNoMo.apply(ctxNoMo);
+		assert.notEqual(sbNoMo.document.createTextNode, origCreateText, '无 MutationObserver 时仍应安装 createTextNode 拦截');
+		assert.equal(sbNoMo.document.createTextNode('深度探索中').nodeValue, '正在演奏中 ♪');
+		for (const fn of cleanupsNoMo) fn();
+		assert.equal(sbNoMo.document.createTextNode, origCreateText, '无 MutationObserver 分支卸载后必须还原 document.createTextNode');
+		assert.equal(Object.getOwnPropertyDescriptor(FakeNode.prototype, 'nodeValue').set, origNvSet, '无 MutationObserver 分支卸载后必须还原 Node.prototype.nodeValue');
+		assert.equal(Object.getOwnPropertyDescriptor(FakeCharData.prototype, 'data').set, origCharDataSet, '无 MutationObserver 分支卸载后必须还原 CharacterData.prototype.data');
+		assert.equal(Object.getOwnPropertyDescriptor(FakeNode.prototype, 'textContent').set, origTextContentSet, '无 MutationObserver 分支卸载后必须还原 Node.prototype.textContent');
+		assert.equal(FakeElement.prototype.setAttribute, origSetAttr, '无 MutationObserver 分支卸载后必须还原 Element.prototype.setAttribute');
 	}
 	// v0.1.17 频谱避让插话排队栏测试：输入框上方出现排队消息条时，频谱自动上移至排队条上方不遮挡文字
 	{

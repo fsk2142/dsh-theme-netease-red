@@ -1,3 +1,6 @@
+/*
+ * dsh-theme-netease-red — 客户端主题令牌（NCM_THEME_TOKENS）与全局样式表（NCM_GLOBAL_CSS）
+ */
 var NCM_FONT_UI = "'Segoe UI Variable Text', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif";
 var NCM_FONT_CODE = "'Cascadia Mono', 'JetBrains Mono', 'Sarasa Mono Slab SC', Consolas, 'Microsoft YaHei UI', monospace";
 function dual(light, dark) {

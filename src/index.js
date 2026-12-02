@@ -3,24 +3,25 @@ import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 /**
- * dsh-theme-netease-red — 宿主侧插件（v0.1.7 全面修复版）
+ * dsh-theme-netease-red — 宿主侧插件入口
  *
- * 修复清单：
- * - 日历日推进构建 182 天桶（修复夏令时 DST 下少一天的问题）
- * - lastEventTime 对所有事件更新 + 轻量 `/netease-red/live` 实时流式端点（按 sessionId 精确查询，不串会话）
- * - 实时追踪 `assistant/delta` / `assistant/thinking` / `llm/first-token` 精确记录 TTFT 与流式耗时，严格区分流式速度与端到端速度
- * - slices 与 daily182 严格统一为近 182 天口径
- * - extractContextWindowFromEvent 仅认明确字段（去除 limit/window/capacity 误匹配）
- * - isNewerVersion 完整支持 SemVer prerelease 比较
- * - readTitles 分批拉取全部会话标题（不截断前 60 条）
- * - 所有路由（/stats /live /update-check /config）统一接入 connection.requestRejection 安全围栏
- * - 移除 /stats 响应中的冗余 sessionsById / topSessions / today，体积大幅瘦身
- * - readBody 超限时主动 destroy 请求防止悬挂连接
+ * 职责：
+ * - 增量扫描本机 DSH 会话（内存实时态 + 磁盘预聚合折叠缓存），按 182/365 天日历日与 24h 昼夜分布聚合 Token 用量
+ * - 监听 session/event 与 agent/assistant-stream，按 turn/step 隔离追踪实时流式 TTFT、吐字速度与思考链比例
+ * - 提供 /netease-red/{stats,live,update-check,diag,config} 路由，统一接入 connection.requestRejection 安全围栏与 64KB 请求体上限
  */
 
 export const name = 'netease-red-theme';
 
-const PLUGIN_VERSION = '0.1.20';
+const PLUGIN_VERSION = '__PLUGIN_VERSION__';
+const DEFAULT_CONFIG = Object.freeze({
+	statsEnabled: true,
+	capsuleEnabled: true,
+	autoUpdateCheck: true,
+	mergeSaveTokenPill: true,
+	soundEnabled: false,
+	appearance: 'auto'
+});
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
@@ -955,24 +956,24 @@ function makeSettingsSchema() {
 	const snapshot = {
 		type: 'object',
 		dict: {
-			statsEnabled: { type: 'boolean', default: true },
-			capsuleEnabled: { type: 'boolean', default: true },
-			autoUpdateCheck: { type: 'boolean', default: true },
-			mergeSaveTokenPill: { type: 'boolean', default: true },
-			soundEnabled: { type: 'boolean', default: false },
-			appearance: { type: 'string', default: 'auto' }
+			statsEnabled: { type: 'boolean', default: DEFAULT_CONFIG.statsEnabled },
+			capsuleEnabled: { type: 'boolean', default: DEFAULT_CONFIG.capsuleEnabled },
+			autoUpdateCheck: { type: 'boolean', default: DEFAULT_CONFIG.autoUpdateCheck },
+			mergeSaveTokenPill: { type: 'boolean', default: DEFAULT_CONFIG.mergeSaveTokenPill },
+			soundEnabled: { type: 'boolean', default: DEFAULT_CONFIG.soundEnabled },
+			appearance: { type: 'string', default: DEFAULT_CONFIG.appearance }
 		},
 		meta: {}
 	};
 	const schema = (value) => {
 		const s = value !== null && typeof value === 'object' && !Array.isArray(value) ? value : {};
-		const ap = s.appearance === 'light' || s.appearance === 'dark' ? s.appearance : 'auto';
+		const ap = s.appearance === 'light' || s.appearance === 'dark' ? s.appearance : DEFAULT_CONFIG.appearance;
 		return {
-			statsEnabled: s.statsEnabled === void 0 ? true : Boolean(s.statsEnabled),
-			capsuleEnabled: s.capsuleEnabled === void 0 ? true : Boolean(s.capsuleEnabled),
-			autoUpdateCheck: s.autoUpdateCheck === void 0 ? true : Boolean(s.autoUpdateCheck),
-			mergeSaveTokenPill: s.mergeSaveTokenPill === void 0 ? true : Boolean(s.mergeSaveTokenPill),
-			soundEnabled: s.soundEnabled === void 0 ? false : Boolean(s.soundEnabled),
+			statsEnabled: s.statsEnabled === void 0 ? DEFAULT_CONFIG.statsEnabled : Boolean(s.statsEnabled),
+			capsuleEnabled: s.capsuleEnabled === void 0 ? DEFAULT_CONFIG.capsuleEnabled : Boolean(s.capsuleEnabled),
+			autoUpdateCheck: s.autoUpdateCheck === void 0 ? DEFAULT_CONFIG.autoUpdateCheck : Boolean(s.autoUpdateCheck),
+			mergeSaveTokenPill: s.mergeSaveTokenPill === void 0 ? DEFAULT_CONFIG.mergeSaveTokenPill : Boolean(s.mergeSaveTokenPill),
+			soundEnabled: s.soundEnabled === void 0 ? DEFAULT_CONFIG.soundEnabled : Boolean(s.soundEnabled),
 			appearance: ap
 		};
 	};
@@ -1091,14 +1092,7 @@ function mountWebStats(webCtx, getConnection) {
 	let updateCache = { at: 0, result: null };
 	let updateInflight = null;
 
-	let fallbackConfig = {
-		statsEnabled: true,
-		capsuleEnabled: true,
-		autoUpdateCheck: true,
-		mergeSaveTokenPill: true,
-		soundEnabled: false,
-		appearance: 'auto'
-	};
+	let fallbackConfig = { ...DEFAULT_CONFIG };
 	let scope = null;
 
 	const diagLogs = [];
@@ -1152,7 +1146,7 @@ function mountWebStats(webCtx, getConnection) {
 				autoUpdateCheck: cfg.autoUpdateCheck !== false,
 				mergeSaveTokenPill: cfg.mergeSaveTokenPill !== false,
 				soundEnabled: Boolean(cfg.soundEnabled),
-				appearance: cfg.appearance === 'light' || cfg.appearance === 'dark' ? cfg.appearance : 'auto'
+				appearance: cfg.appearance === 'light' || cfg.appearance === 'dark' ? cfg.appearance : DEFAULT_CONFIG.appearance
 			};
 		} catch {
 			return { ...fallbackConfig };
