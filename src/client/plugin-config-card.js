@@ -114,7 +114,7 @@ function PluginBundleConfigCardInner(props) {
 			),
 			react.createElement(SegmentedControl, {
 				value: (cfg.appearance === 'light' || cfg.appearance === 'dark') ? cfg.appearance : 'auto',
-				options: [['light', t('themeLight')], ['dark', t('themeDark')], ['auto', t('themeAuto')]],
+				items: [['light', t('themeLight')], ['dark', t('themeDark')], ['auto', t('themeAuto')]],
 				onChange: function (v) { if (!busy) applyPatch({ appearance: v }); }
 			})
 		),
@@ -125,7 +125,7 @@ function PluginBundleConfigCardInner(props) {
 			),
 			react.createElement(SegmentedControl, {
 				value: (typeof cfg.statsRefreshSec === 'number' && [60, 180, 300, 600, 1800, 0].indexOf(cfg.statsRefreshSec) >= 0) ? cfg.statsRefreshSec : DEFAULT_CONFIG.statsRefreshSec,
-				options: [[60, t('refresh60s')], [180, t('refresh180s')], [300, t('refresh300s')], [600, t('refresh600s')], [1800, t('refresh1800s')], [0, t('refreshManual')]],
+				items: [[60, t('refresh60s')], [180, t('refresh180s')], [300, t('refresh300s')], [600, t('refresh600s')], [1800, t('refresh1800s')], [0, t('refreshManual')]],
 				onChange: function (v) { if (!busy) applyPatch({ statsRefreshSec: v }); }
 			})
 		),

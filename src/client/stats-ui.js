@@ -187,7 +187,7 @@ function RefreshSvg(props) {
 }
 
 function SegmentedControl(props) {
-	var items = (props && Array.isArray(props.items)) ? props.items : [];
+	var items = (props && Array.isArray(props.items)) ? props.items : ((props && Array.isArray(props.options)) ? props.options : []);
 	var value = props ? props.value : '';
 	var onChange = props ? props.onChange : null;
 	var boxRef = react.useRef ? react.useRef(null) : { current: null };
@@ -417,6 +417,7 @@ function HeatmapGrid(props) {
 	var activeLvState = react.useState(0);
 	var activeLv = activeLvState[0];
 	var setActiveLv = activeLvState[1];
+	react.useEffect(function () { setActiveLv(0); }, [metric]);
 	var scrollRef = typeof react.useRef === 'function' ? react.useRef(null) : { current: null };
 
 	var palette = [
@@ -470,8 +471,9 @@ function HeatmapGrid(props) {
 	}
 
 	var canScroll = weeks.length > 14;
-	// 进入「全部」模式时默认滚到最右侧展示最近 3 个月，向左滑即可浏览更早月份
-	react.useEffect(function () {
+	// 使用 useLayoutEffect 在首帧绘制前同步滚到最右侧，彻底消除切「全部」时的横向闪跳
+	var useIsoLayoutEffect = typeof react.useLayoutEffect === 'function' ? react.useLayoutEffect : react.useEffect;
+	useIsoLayoutEffect(function () {
 		try {
 			var el = scrollRef.current;
 			if (el && typeof el.scrollWidth === 'number') {
@@ -595,25 +597,25 @@ function HeatmapGrid(props) {
 			)
 		) : null,
 		react.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(296px, 316px) minmax(0, 1fr)', gap: '16px', alignItems: 'stretch' } },
-			// 左侧：固定 3 个月（14 列）视口，全部模式下横向平滑滚动
+			// 左侧：固定 3 个月（14 列）视口，顶部工具行与底部滚动槽恒定占位，切 90日/全部 零上下抖动
 			react.createElement('div', {
 				style: {
 					background: 'var(--dsw-alias-bg-base, #F7F4F5)',
 					border: '1px solid var(--dsw-alias-border-l1, #E5DDE0)',
 					borderRadius: '11px', padding: '10px 12px',
-					display: 'flex', flexDirection: 'column', justifyContent: 'center',
-					minHeight: '186px', minWidth: 0
+					display: 'flex', flexDirection: 'column', justifyContent: 'flex-start',
+					minHeight: '196px', minWidth: 0
 				}
 			},
-				canScroll ? react.createElement('div', {
-					style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '4px', fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)', whiteSpace: 'nowrap' }
+				react.createElement('div', {
+					style: { height: '22px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px', marginBottom: '4px', fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)', whiteSpace: 'nowrap' }
 				},
-					react.createElement('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis' } }, '← ' + t('hmScrollHint')),
-					react.createElement('span', { style: { display: 'inline-flex', gap: '4px', flexShrink: 0 } },
+					react.createElement('span', null),
+					react.createElement('span', { style: { display: 'inline-flex', gap: '4px', flexShrink: 0, visibility: canScroll ? 'visible' : 'hidden' } },
 						react.createElement('button', { type: 'button', onClick: function () { scrollByStep(-1); }, style: { padding: '0 6px', height: '20px', borderRadius: '5px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-card-fill)', color: 'var(--dsw-alias-label-secondary)', cursor: 'pointer', fontSize: '10px' } }, '◀'),
 						react.createElement('button', { type: 'button', onClick: function () { scrollByStep(1); }, style: { padding: '0 6px', height: '20px', borderRadius: '5px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-card-fill)', color: 'var(--dsw-alias-label-secondary)', cursor: 'pointer', fontSize: '10px' } }, '▶')
 					)
-				) : null,
+				),
 				react.createElement('div', { style: { display: 'flex', alignItems: 'flex-start', gap: '6px', minWidth: 0 } },
 					// 固定星期刻度，横向滚动时不偏移
 					react.createElement('div', { style: { display: 'grid', gridTemplateRows: 'repeat(7, ' + cell + 'px)', rowGap: gap + 'px', paddingTop: padT + 'px', fontSize: '10px', lineHeight: cell + 'px', color: 'var(--dsw-alias-label-tertiary)', flexShrink: 0, width: '16px', textAlign: 'right' } },
@@ -625,7 +627,7 @@ function HeatmapGrid(props) {
 						react.createElement('span', null, ''),
 						react.createElement('span', null, t('wdSun'))
 					),
-					react.createElement('div', { ref: scrollRef, style: { overflowX: canScroll ? 'auto' : 'hidden', flex: 1, minWidth: 0, paddingBottom: canScroll ? '4px' : '0' } },
+					react.createElement('div', { ref: scrollRef, style: { overflowX: canScroll ? 'auto' : 'hidden', flex: 1, minWidth: 0, paddingBottom: '8px', scrollbarGutter: 'stable' } },
 						react.createElement('svg', { width: svgW, height: svgH, viewBox: '0 0 ' + svgW + ' ' + svgH, style: { display: 'block', flexShrink: 0, overflow: 'visible' } },
 							monthLabels.map(function (ml) {
 								return react.createElement('text', { key: ml.col, x: padL + ml.col * step, y: 12, fontSize: '10.5', fill: 'var(--dsw-alias-label-tertiary)' }, ml.label);
@@ -642,7 +644,7 @@ function HeatmapGrid(props) {
 					border: '1px solid var(--dsw-alias-border-l1, #E5DDE0)',
 					borderRadius: '11px', padding: '12px 14px',
 					display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '10px',
-					minHeight: '186px', minWidth: 0
+					minHeight: '196px', minWidth: 0
 				}
 			},
 				react.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '8px', paddingBottom: '8px', borderBottom: '1px dashed var(--dsw-alias-border-l2, #D8CFD3)' } },
@@ -748,7 +750,8 @@ function Trend15Chart(props) {
 	var COL_OUT = 'var(--ncm-chart-output, #B56A10)';
 
 	var canScroll = daily.length > 15;
-	react.useEffect(function () {
+	var useIsoLayoutEffect = typeof react.useLayoutEffect === 'function' ? react.useLayoutEffect : react.useEffect;
+	useIsoLayoutEffect(function () {
 		try {
 			var el = scrollRef.current;
 			if (el && typeof el.scrollWidth === 'number') {
@@ -802,7 +805,7 @@ function Trend15Chart(props) {
 			)
 		),
 		hovItem ? react.createElement('div', {
-			className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, { right: '10px', top: '28px' })
+			className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, hoverIdx >= Math.max(0, daily.length - 4) ? { left: '46px', top: '28px' } : { right: '10px', top: '28px' })
 		},
 			react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px', display: 'flex', justifyContent: 'space-between', gap: '12px' } },
 				react.createElement('span', null, hovItem.date),
@@ -822,7 +825,7 @@ function Trend15Chart(props) {
 				react.createElement('span', null, '0')
 			),
 			react.createElement('div', { ref: scrollRef, style: { overflowX: canScroll ? 'auto' : 'hidden', flex: 1, minWidth: 0, paddingBottom: canScroll ? '4px' : '0' } },
-				react.createElement('svg', { width: canScroll ? svgW : '100%', height: H, viewBox: '0 0 ' + svgW + ' ' + H, preserveAspectRatio: canScroll ? 'xMinYMid meet' : 'none', style: { display: 'block', minWidth: canScroll ? (svgW + 'px') : '100%', overflow: 'visible' } },
+				react.createElement('svg', { width: canScroll ? svgW : '100%', height: H, viewBox: '0 0 ' + svgW + ' ' + H, preserveAspectRatio: 'xMinYMid meet', style: { display: 'block', minWidth: canScroll ? (svgW + 'px') : '100%', overflow: 'visible' } },
 					react.createElement('line', { x1: 4, y1: padT, x2: svgW - 4, y2: padT, stroke: 'var(--dsw-alias-border-l1)', strokeDasharray: '3 3' }),
 					react.createElement('line', { x1: 4, y1: padT + plotH, x2: svgW - 4, y2: padT + plotH, stroke: 'var(--dsw-alias-border-l2)' }),
 					daily.map(function (d, idx) {
@@ -855,6 +858,189 @@ function Trend15Chart(props) {
 				)
 			)
 		)
+	);
+}
+
+
+function NcmDatePicker(props) {
+	var t = (props && typeof props.t === 'function') ? props.t : function (k) { return LOCALE_ZH[k] || k; };
+	var value = props.value || '';
+	var minDate = props.min || '';
+	var maxDate = props.max || '';
+	var rangeStart = props.rangeStart || '';
+	var rangeEnd = props.rangeEnd || '';
+	var disabled = Boolean(props.disabled);
+	var openState = react.useState(false);
+	var open = openState[0];
+	var setOpen = openState[1];
+	var wrapRef = typeof react.useRef === 'function' ? react.useRef(null) : { current: null };
+
+	var parseYmd = function (s) {
+		var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(s || ''));
+		if (!m) return null;
+		return { y: Number(m[1]), m: Number(m[2]) - 1, d: Number(m[3]) };
+	};
+	var fmtYmd = function (y, m, d) {
+		return String(y) + '-' + String(m + 1).padStart(2, '0') + '-' + String(d).padStart(2, '0');
+	};
+	var anchor = parseYmd(value) || parseYmd(maxDate) || parseYmd(minDate) || { y: new Date().getFullYear(), m: new Date().getMonth(), d: new Date().getDate() };
+	var viewState = react.useState(function () { return { y: anchor.y, m: anchor.m }; });
+	var view = viewState[0];
+	var setView = viewState[1];
+	var hovDayState = react.useState('');
+	var hovDay = hovDayState[0];
+	var setHovDay = hovDayState[1];
+
+	react.useEffect(function () {
+		if (!open) return;
+		var a = parseYmd(value) || parseYmd(maxDate) || parseYmd(minDate);
+		if (a) setView({ y: a.y, m: a.m });
+	}, [open]);
+
+	react.useEffect(function () {
+		if (!open || typeof document === 'undefined') return;
+		var onDown = function (e) {
+			if (wrapRef.current && typeof wrapRef.current.contains === 'function' && !wrapRef.current.contains(e.target)) {
+				setOpen(false);
+			}
+		};
+		var onKey = function (e) { if (e && e.key === 'Escape') setOpen(false); };
+		document.addEventListener('mousedown', onDown);
+		document.addEventListener('keydown', onKey);
+		return function () {
+			document.removeEventListener('mousedown', onDown);
+			document.removeEventListener('keydown', onKey);
+		};
+	}, [open]);
+
+	var shiftMonth = function (delta) {
+		var nm = view.m + delta;
+		var ny = view.y;
+		while (nm < 0) { nm += 12; ny -= 1; }
+		while (nm > 11) { nm -= 12; ny += 1; }
+		setView({ y: ny, m: nm });
+	};
+
+	var daysInMonth = new Date(view.y, view.m + 1, 0).getDate();
+	var firstDow = (new Date(view.y, view.m, 1).getDay() + 6) % 7;
+	var cells = [];
+	for (var b = 0; b < firstDow; b++) cells.push(null);
+	for (var d = 1; d <= daysInMonth; d++) cells.push(fmtYmd(view.y, view.m, d));
+
+	var todayObj = new Date();
+	var todayStr = fmtYmd(todayObj.getFullYear(), todayObj.getMonth(), todayObj.getDate());
+	var monthArr = String(t('monthNames') || '').split(',');
+	var monthTitle = (monthArr[view.m] && monthArr[view.m].indexOf('月') >= 0)
+		? (view.y + '年' + monthArr[view.m])
+		: ((monthArr[view.m] || (view.m + 1)) + ' ' + view.y);
+	var wdHeaders = (monthArr[0] && monthArr[0].indexOf('月') >= 0)
+		? ['一', '二', '三', '四', '五', '六', '日']
+		: ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+
+	var minP = parseYmd(minDate);
+	var maxP = parseYmd(maxDate);
+	var canPrev = !minP || (view.y > minP.y || (view.y === minP.y && view.m > minP.m));
+	var canNext = !maxP || (view.y < maxP.y || (view.y === maxP.y && view.m < maxP.m));
+	var canPickToday = (!minDate || todayStr >= minDate) && (!maxDate || todayStr <= maxDate);
+
+	var calIcon = react.createElement('svg', { width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', style: { flexShrink: 0, opacity: value ? 0.95 : 0.65 } },
+		react.createElement('rect', { x: 2, y: 3, width: 12, height: 11, rx: 2, stroke: value ? '#EC4141' : 'currentColor', strokeWidth: 1.4 }),
+		react.createElement('path', { d: 'M2 6.5h12M5.5 1.8v2.2M10.5 1.8v2.2', stroke: value ? '#EC4141' : 'currentColor', strokeWidth: 1.4, strokeLinecap: 'round' })
+	);
+
+	return react.createElement('span', { ref: wrapRef, style: { position: 'relative', display: 'inline-block' } },
+		react.createElement('button', {
+			type: 'button',
+			disabled: disabled,
+			onClick: function () { if (!disabled) setOpen(!open); },
+			style: {
+				display: 'inline-flex', alignItems: 'center', gap: '5px',
+				padding: '3px 8px', borderRadius: '7px',
+				border: open ? '1px solid rgba(236,65,65,0.55)' : (value ? '1px solid rgba(236,65,65,0.34)' : '1px solid var(--dsw-alias-border-l2, #D8CFD3)'),
+				background: 'var(--dsw-alias-card-fill, #FCFBFB)',
+				color: value ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-label-tertiary)',
+				fontSize: '11.5px', fontWeight: value ? '600' : '400',
+				fontVariantNumeric: 'tabular-nums',
+				cursor: disabled ? 'not-allowed' : 'pointer',
+				opacity: disabled ? 0.5 : 1,
+				boxShadow: open ? '0 0 0 2px rgba(236,65,65,0.14)' : 'none',
+				transition: 'border-color 0.14s ease, box-shadow 0.14s ease'
+			}
+		}, calIcon, react.createElement('span', null, value || props.placeholder || 'YYYY-MM-DD')),
+		open ? react.createElement('div', {
+			className: 'ncm-hover-tip',
+			style: {
+				position: 'absolute', left: 0, top: 'calc(100% + 6px)', zIndex: 85,
+				width: '248px', padding: '10px 11px', borderRadius: '12px',
+				background: 'var(--dsw-alias-bg-overlay, #FCFBFB)',
+				border: '1px solid rgba(236,65,65,0.30)',
+				boxShadow: '0 12px 30px rgba(0,0,0,0.16)',
+				color: 'var(--dsw-alias-label-primary)',
+				userSelect: 'none'
+			}
+		},
+			react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' } },
+				react.createElement('button', {
+					type: 'button', disabled: !canPrev, onClick: function () { if (canPrev) shiftMonth(-1); },
+					style: { width: '24px', height: '24px', borderRadius: '6px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', cursor: canPrev ? 'pointer' : 'not-allowed', opacity: canPrev ? 1 : 0.35, fontSize: '10px' }
+				}, '◀'),
+				react.createElement('span', { style: { fontSize: '12.5px', fontWeight: '700', color: 'var(--dsw-alias-label-primary)' } }, monthTitle),
+				react.createElement('button', {
+					type: 'button', disabled: !canNext, onClick: function () { if (canNext) shiftMonth(1); },
+					style: { width: '24px', height: '24px', borderRadius: '6px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-primary)', cursor: canNext ? 'pointer' : 'not-allowed', opacity: canNext ? 1 : 0.35, fontSize: '10px' }
+				}, '▶')
+			),
+			react.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '2px', marginBottom: '4px', textAlign: 'center', fontSize: '10.5px', color: 'var(--dsw-alias-label-tertiary)' } },
+				wdHeaders.map(function (wd, idx) { return react.createElement('span', { key: idx }, wd); })
+			),
+			react.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(7, 1fr)', gap: '2px' } },
+				cells.map(function (dStr, idx) {
+					if (!dStr) return react.createElement('span', { key: 'e-' + idx });
+					var outOfBounds = Boolean((minDate && dStr < minDate) || (maxDate && dStr > maxDate));
+					var isSel = value === dStr;
+					var isInRange = Boolean(rangeStart && rangeEnd && dStr >= rangeStart && dStr <= rangeEnd && !isSel);
+					var isToday = dStr === todayStr;
+					var isHov = hovDay === dStr && !outOfBounds;
+					return react.createElement('button', {
+						key: dStr,
+						type: 'button',
+						disabled: outOfBounds,
+						onMouseEnter: function () { setHovDay(dStr); },
+						onMouseLeave: function () { setHovDay(''); },
+						onClick: function () {
+							if (outOfBounds) return;
+							if (typeof props.onChange === 'function') props.onChange(dStr);
+							setOpen(false);
+						},
+						style: {
+							height: '28px', borderRadius: '7px', padding: 0,
+							fontSize: '11.5px', fontWeight: (isSel || isToday) ? '700' : '500',
+							fontVariantNumeric: 'tabular-nums',
+							border: isToday && !isSel ? '1px solid rgba(236,65,65,0.55)' : '1px solid transparent',
+							background: isSel ? '#EC4141' : (isInRange ? 'rgba(236,65,65,0.14)' : (isHov ? 'rgba(236,65,65,0.10)' : 'transparent')),
+							color: isSel ? '#FFFFFF' : (isInRange ? '#EC4141' : 'var(--dsw-alias-label-primary)'),
+							opacity: outOfBounds ? 0.26 : 1,
+							cursor: outOfBounds ? 'not-allowed' : 'pointer',
+							boxShadow: isSel ? '0 2px 6px rgba(236,65,65,0.32)' : 'none',
+							transition: 'background 0.12s ease, color 0.12s ease'
+						}
+					}, Number(dStr.slice(8)));
+				})
+			),
+			react.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '8px', paddingTop: '7px', borderTop: '1px solid var(--dsw-alias-border-l1)' } },
+				react.createElement('button', {
+					type: 'button',
+					onClick: function () { if (typeof props.onChange === 'function') props.onChange(''); setOpen(false); },
+					style: { border: 'none', background: 'transparent', color: 'var(--dsw-alias-label-tertiary)', fontSize: '11.5px', cursor: 'pointer', padding: '2px 4px' }
+				}, t('dateClear')),
+				react.createElement('button', {
+					type: 'button',
+					disabled: !canPickToday,
+					onClick: function () { if (canPickToday && typeof props.onChange === 'function') { props.onChange(todayStr); setOpen(false); } },
+					style: { border: 'none', background: 'transparent', color: '#EC4141', fontSize: '11.5px', fontWeight: '600', cursor: canPickToday ? 'pointer' : 'not-allowed', opacity: canPickToday ? 1 : 0.35, padding: '2px 4px' }
+				}, t('dateToday'))
+			)
+		) : null
 	);
 }
 
@@ -1503,34 +1689,32 @@ function NetEaseStatsSectionInner(props) {
 	);
 
 	var hasFilter = Boolean(selDate || selModel || hasCustomRange);
-	var dateInputCss = {
-		padding: '2px 6px', borderRadius: '6px', border: '1px solid var(--dsw-alias-border-l2, #D8CFD3)',
-		background: 'var(--dsw-alias-card-fill, #FCFBFB)', color: 'var(--dsw-alias-label-primary)',
-		fontSize: '11.5px', fontFamily: 'inherit', cursor: winId === 'today' ? 'not-allowed' : 'pointer',
-		opacity: winId === 'today' ? 0.55 : 1
-	};
-	var filterBar = react.createElement('div', { style: Object.assign({}, S.filterBar, { flexWrap: 'wrap', gap: '8px' }) },
+	var filterBar = react.createElement('div', { style: Object.assign({}, S.filterBar, { flexWrap: 'wrap', gap: '8px', position: 'relative', zIndex: 25 }) },
 		react.createElement('span', { style: { fontWeight: '600', color: 'var(--dsw-alias-label-secondary)' } }, t('filterPrefix')),
-		react.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '2px 8px', borderRadius: '8px', background: 'var(--dsw-alias-bg-layer-2, #F1ECEE)', border: '1px solid var(--dsw-alias-border-l1, #E5DDE0)' } },
+		react.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '2px 8px', borderRadius: '9px', background: 'var(--dsw-alias-bg-layer-2, #F1ECEE)', border: '1px solid var(--dsw-alias-border-l1, #E5DDE0)' } },
 			react.createElement('span', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)' } }, t('rangeLabel')),
-			react.createElement('input', {
-				type: 'date',
+			react.createElement(NcmDatePicker, {
+				t: t,
 				value: effRangeStart,
 				min: winMinDate,
 				max: effRangeEnd || winMaxDate,
+				rangeStart: effRangeStart,
+				rangeEnd: effRangeEnd,
+				placeholder: t('dateStartPh'),
 				disabled: winId === 'today',
-				onChange: function (e) { handleRangeStartChange(e && e.target ? e.target.value : ''); },
-				style: dateInputCss
+				onChange: handleRangeStartChange
 			}),
 			react.createElement('span', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t('rangeTo')),
-			react.createElement('input', {
-				type: 'date',
+			react.createElement(NcmDatePicker, {
+				t: t,
 				value: effRangeEnd,
 				min: effRangeStart || winMinDate,
 				max: winMaxDate,
+				rangeStart: effRangeStart,
+				rangeEnd: effRangeEnd,
+				placeholder: t('dateEndPh'),
 				disabled: winId === 'today',
-				onChange: function (e) { handleRangeEndChange(e && e.target ? e.target.value : ''); },
-				style: dateInputCss
+				onChange: handleRangeEndChange
 			})
 		),
 		!hasFilter ? react.createElement('span', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)' } }, fmtTpl(t('rangeLimitHint'), { min: winMinDate, max: winMaxDate })) : null,
