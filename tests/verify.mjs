@@ -1146,7 +1146,7 @@ assert.ok(!existsSync(join(root, 'dsh-theme-netease-red-0.1.16.tgz')), '根目�
 	assert.ok(renders <= 4, `P0 回归: 流式状态下绝不能发生渲染死循环（当前 renders=${renders}）`);
 	assert.equal(effectRuns, 2, `P0 回归: 仅允许首次挂载执行 2 个 effect（[sessionId] 与 [pinned]），不得重跑（当前 effectRuns=${effectRuns}）`);
 	assert.equal(fetchLiveCount, 1, `P0 回归: 首轮挂载仅应发起 1 次 /live 请求（当前 fetches=${fetchLiveCount}）`);
-	assert.deepEqual(intervals, [6000, 1500], '流式开始后轮询间隔应从 6000ms 自动切至 1500ms 且不重跑 effect');
+	assert.deepEqual(intervals, [12000, 1500], '流式开始后轮询间隔应从 6000ms 自动切至 1500ms 且不重跑 effect');
 }
 
 // =========================================================================
@@ -1688,7 +1688,7 @@ assert.ok(!existsSync(join(root, 'dsh-theme-netease-red-0.1.16.tgz')), '根目�
 {
 	assert.ok(Array.isArray(res1.json.hourlySlices) && res1.json.hourlySlices.length > 0, 'v0.1.22: /stats 必须返回 hourlySlices 以支持按时间窗/日期/模型联动刷新 24h 昼夜律动');
 	assert.ok(Array.isArray(res1.json.sessionScopes) && res1.json.sessionScopes.length > 0, 'v0.1.22: /stats 必须返回 sessionScopes 以支持专辑收录范围随筛选联动');
-	assert.ok(clientCode.includes("height: '68px'") && clientCode.includes("height: '16px'"), 'v0.1.22: 24h 昼夜律动柱子必须使用固定高度轨道与固定高度刻度标签，彻底消除基线错位悬空');
+	assert.ok(clientCode.includes('ncmHourlyAreaGrad') && clientCode.includes('tabTrend7') && clientCode.includes('tabTrend30'), 'v0.1.22: 24h 昼夜律动应渲染平滑曲线图，每日律动应支持近7日/近30日音浪切换');
 	assert.ok(clientCode.includes('repeat(2, minmax(0, 1fr))'), 'v0.1.22: KPI 卡片应采用 2x2 均衡四宫格排版');
 	assert.ok(clientCode.includes('kpiFormulaTitle') && clientCode.includes('hoverBreakdownSub'), 'v0.1.22: 必须包含船板同款鼠标悬停公式与构成浮卡');
 	assert.ok(clientCode.includes('hoveredRectEl') && clientCode.includes("overflow: 'visible'"), 'v0.1.22: 热力图悬停方块必须放大突出并置顶渲染');

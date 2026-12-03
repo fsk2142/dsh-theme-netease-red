@@ -28,7 +28,23 @@ function writeLocalCache(payload, etag) {
 		if (typeof localStorage === 'undefined' || !payload) return;
 		if (etag && etag === lastWrittenEtag) return;
 		lastWrittenEtag = etag || String(payload.generatedAt || '');
-		localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+		var writeNow = function () {
+			try {
+				// 剥离重型明细数组，仅缓存首屏秒开所需轻量快照，避免阻塞主线程与超限
+				var slim = Object.assign({}, payload);
+				delete slim.hourlySlices;
+				delete slim.allTimeHourlySlices;
+				delete slim.sessionScopes;
+				delete slim.allTimeSessionScopes;
+				delete slim.allTimeSlices;
+				localStorage.setItem(STORAGE_KEY, JSON.stringify(slim));
+			} catch (_) {}
+		};
+		if (typeof requestIdleCallback === 'function') {
+			requestIdleCallback(writeNow, { timeout: 1500 });
+		} else {
+			setTimeout(writeNow, 0);
+		}
 	} catch (_) {}
 }
 
@@ -116,7 +132,7 @@ function ComposerTelemetryPillInner(props) {
 
 	react.useEffect(function () {
 		var alive = true;
-		var currentMs = 6000;
+		var currentMs = 12000;
 		var timer = null;
 		// 仅在 sessionId 变化时清空旧会话显示，绝不因流式状态变化反复清空或重跑 effect
 		ncmCurrentSessionId = sessionId;
@@ -144,7 +160,7 @@ function ComposerTelemetryPillInner(props) {
 						scanNcmDomEnhancements();
 					}
 				}
-				var nextMs = streaming ? 1500 : 6000;
+				var nextMs = streaming ? 1500 : 12000;
 				if (nextMs !== currentMs) {
 					if (timer !== null) clearInterval(timer);
 					currentMs = nextMs;

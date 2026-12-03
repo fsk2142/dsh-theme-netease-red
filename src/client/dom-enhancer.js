@@ -599,11 +599,16 @@ function scanNcmDomEnhancements() {
 
 		// 6) 仅流式时刷新频谱坐标，并轻量扫描已打开的模型菜单文案
 		if (ncmWasStreaming) positionEqDock(false);
-		var menuNodes = document.querySelectorAll('[role="menu"] *, [data-radix-popper-content-wrapper] *, [class*="_menu"] *');
-		for (var mi = 0; mi < menuNodes.length; mi++) {
-			var mn = menuNodes[mi];
-			if (mn && mn.childNodes && mn.childNodes.length === 1 && mn.childNodes[0].nodeType === 3) {
-				rewriteNcmTextNode(mn.childNodes[0]);
+		var openMenus = document.querySelectorAll('[role="menu"], [data-radix-popper-content-wrapper]');
+		for (var omi = 0; omi < openMenus.length; omi++) {
+			var om = openMenus[omi];
+			if (!om || typeof om.querySelectorAll !== 'function') continue;
+			var menuNodes = om.querySelectorAll('span, div, button, [role="menuitem"]');
+			for (var mi = 0; mi < menuNodes.length; mi++) {
+				var mn = menuNodes[mi];
+				if (mn && mn.childNodes && mn.childNodes.length === 1 && mn.childNodes[0].nodeType === 3) {
+					rewriteNcmTextNode(mn.childNodes[0]);
+				}
 			}
 		}
 

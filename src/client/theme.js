@@ -97,7 +97,14 @@ var NCM_THEME_TOKENS = {
 	'--ncm-gold-border': dual('rgba(184, 112, 20, 0.36)', 'rgba(229, 169, 60, 0.38)'),
 	'--ncm-chart-cache': dual('#E03A3A', '#EC4141'),
 	'--ncm-chart-uncached': dual('#8B1A2B', '#FF8FA3'),
-	'--ncm-chart-output': dual('#B56A10', '#E5A93C')
+	'--ncm-chart-output': dual('#B56A10', '#E5A93C'),
+	'--ncm-hm-1': dual('#FDE0E0', '#4A2A32'),
+	'--ncm-hm-2': dual('#F9B4B4', '#59262E'),
+	'--ncm-hm-3': dual('#F27D7D', '#822933'),
+	'--ncm-hm-4': dual('#EC4141', '#B52B34'),
+	'--ncm-hm-5': dual('#C4202B', '#E04343'),
+	'--ncm-hm-6': dual('#8F1226', '#FF6B6B'),
+	'--ncm-hm-7': dual('#5C091B', '#FF8FA3')
 };
 function ncmCssClass(localName) {
 	return ':is([class$="_' + localName + '"], [class*="_' + localName + ' "], [class*="_' + localName + '_"])';
