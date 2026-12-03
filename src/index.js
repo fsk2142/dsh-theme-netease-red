@@ -20,8 +20,14 @@ const DEFAULT_CONFIG = Object.freeze({
 	autoUpdateCheck: true,
 	mergeSaveTokenPill: true,
 	soundEnabled: false,
-	appearance: 'auto'
+	appearance: 'auto',
+	statsRefreshSec: 180
 });
+const ALLOWED_STATS_REFRESH_SEC = [60, 180, 300, 600, 1800, 0];
+function normalizeStatsRefreshSec(v) {
+	const n = Number(v);
+	return Number.isFinite(n) && ALLOWED_STATS_REFRESH_SEC.includes(n) ? n : DEFAULT_CONFIG.statsRefreshSec;
+}
 const GITHUB_REPO = 'fsk2142/dsh-theme-netease-red';
 const RELEASE_API_URL = `https://api.github.com/repos/${GITHUB_REPO}/releases/latest`;
 const RELEASE_TGZ_URL = `https://github.com/${GITHUB_REPO}/releases/latest/download/dsh-theme-netease-red.tgz`;
@@ -1038,7 +1044,8 @@ function makeSettingsSchema() {
 			autoUpdateCheck: { type: 'boolean', default: DEFAULT_CONFIG.autoUpdateCheck },
 			mergeSaveTokenPill: { type: 'boolean', default: DEFAULT_CONFIG.mergeSaveTokenPill },
 			soundEnabled: { type: 'boolean', default: DEFAULT_CONFIG.soundEnabled },
-			appearance: { type: 'string', default: DEFAULT_CONFIG.appearance }
+			appearance: { type: 'string', default: DEFAULT_CONFIG.appearance },
+			statsRefreshSec: { type: 'number', default: DEFAULT_CONFIG.statsRefreshSec }
 		},
 		meta: {}
 	};
@@ -1051,7 +1058,8 @@ function makeSettingsSchema() {
 			autoUpdateCheck: s.autoUpdateCheck === void 0 ? DEFAULT_CONFIG.autoUpdateCheck : Boolean(s.autoUpdateCheck),
 			mergeSaveTokenPill: s.mergeSaveTokenPill === void 0 ? DEFAULT_CONFIG.mergeSaveTokenPill : Boolean(s.mergeSaveTokenPill),
 			soundEnabled: s.soundEnabled === void 0 ? DEFAULT_CONFIG.soundEnabled : Boolean(s.soundEnabled),
-			appearance: ap
+			appearance: ap,
+			statsRefreshSec: normalizeStatsRefreshSec(s.statsRefreshSec)
 		};
 	};
 	schema.type = 'object';
@@ -1223,7 +1231,8 @@ function mountWebStats(webCtx, getConnection) {
 				autoUpdateCheck: cfg.autoUpdateCheck !== false,
 				mergeSaveTokenPill: cfg.mergeSaveTokenPill !== false,
 				soundEnabled: Boolean(cfg.soundEnabled),
-				appearance: cfg.appearance === 'light' || cfg.appearance === 'dark' ? cfg.appearance : DEFAULT_CONFIG.appearance
+				appearance: cfg.appearance === 'light' || cfg.appearance === 'dark' ? cfg.appearance : DEFAULT_CONFIG.appearance,
+				statsRefreshSec: normalizeStatsRefreshSec(cfg.statsRefreshSec)
 			};
 		} catch {
 			return { ...fallbackConfig };
@@ -1604,10 +1613,11 @@ function mountWebStats(webCtx, getConnection) {
 		if (!config.statsEnabled) {
 			const payload = { enabled: false, version: PLUGIN_VERSION, config, generatedAt: now };
 			const json = JSON.stringify(payload);
-			const etag = `W/"off-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}-${config.soundEnabled ? 1 : 0}-${config.appearance || 'light'}"`;
+			const etag = `W/"off-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}-${config.soundEnabled ? 1 : 0}-${config.appearance || 'light'}-${config.statsRefreshSec}"`;
 			return { payload, json, etag };
 		}
-		if (cached.payload !== null && !invalidated && now - cached.at < CACHE_TTL_MS) {
+		const effectiveTtlMs = config.statsRefreshSec > 0 ? Math.min(CACHE_TTL_MS, Math.max(5000, config.statsRefreshSec * 1000)) : CACHE_TTL_MS;
+		if (cached.payload !== null && !invalidated && now - cached.at < effectiveTtlMs) {
 			return cached;
 		}
 		if (inflight) return inflight;
@@ -1643,7 +1653,7 @@ function mountWebStats(webCtx, getConnection) {
 					if (oldest === void 0) break;
 					liveStreamMap.delete(oldest);
 				}
-				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${liveDeltaSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}-${config.soundEnabled ? 1 : 0}-${config.appearance || 'light'}"`;
+				const etag = `W/"${totalSig}-${agg.meta.attributedSessions}-${liveDeltaSig}-${config.capsuleEnabled ? 1 : 0}-${config.autoUpdateCheck ? 1 : 0}-${config.mergeSaveTokenPill ? 1 : 0}-${config.soundEnabled ? 1 : 0}-${config.appearance || 'light'}-${config.statsRefreshSec}"`;
 				cached = { at: now, payload, json, etag };
 				invalidated = false;
 				return cached;
@@ -1998,6 +2008,7 @@ function mountWebStats(webCtx, getConnection) {
 				if (typeof parsed.mergeSaveTokenPill === 'boolean') next.mergeSaveTokenPill = parsed.mergeSaveTokenPill;
 				if (typeof parsed.soundEnabled === 'boolean') next.soundEnabled = parsed.soundEnabled;
 				if (parsed.appearance === 'light' || parsed.appearance === 'dark' || parsed.appearance === 'auto') next.appearance = parsed.appearance;
+				if (parsed.statsRefreshSec !== void 0) next.statsRefreshSec = normalizeStatsRefreshSec(parsed.statsRefreshSec);
 				fallbackConfig = next;
 				if (scope && typeof scope.update === 'function') {
 					await scope.update(next);
@@ -2009,7 +2020,7 @@ function mountWebStats(webCtx, getConnection) {
 				} else if (cached.payload && typeof cached.payload === 'object') {
 					cached.payload = { ...cached.payload, config: next };
 					cached.json = JSON.stringify(cached.payload);
-					cached.etag = `W/"cfg-${Date.now()}-${next.capsuleEnabled ? 1 : 0}-${next.autoUpdateCheck ? 1 : 0}-${next.mergeSaveTokenPill ? 1 : 0}-${next.soundEnabled ? 1 : 0}-${next.appearance || 'light'}"`;
+					cached.etag = `W/"cfg-${Date.now()}-${next.capsuleEnabled ? 1 : 0}-${next.autoUpdateCheck ? 1 : 0}-${next.mergeSaveTokenPill ? 1 : 0}-${next.soundEnabled ? 1 : 0}-${next.appearance || 'light'}-${next.statsRefreshSec}"`;
 				}
 				diagLog('info', 'config', next);
 				send(200, { ok: true, config: next });

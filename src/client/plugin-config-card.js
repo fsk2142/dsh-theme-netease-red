@@ -112,16 +112,22 @@ function PluginBundleConfigCardInner(props) {
 				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgAppearanceLabel')),
 				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgAppearanceDesc'))
 			),
-			react.createElement('div', { style: S.segBox },
-				[['light', t('themeLight')], ['dark', t('themeDark')], ['auto', t('themeAuto')]].map(function (opt) {
-					var activeMode = (cfg.appearance === 'light' || cfg.appearance === 'dark') ? cfg.appearance : 'auto';
-					return react.createElement('button', {
-						key: opt[0], type: 'button', disabled: busy,
-						style: S.segItem(activeMode === opt[0]),
-						onClick: function () { applyPatch({ appearance: opt[0] }); }
-					}, opt[1]);
-				})
-			)
+			react.createElement(SegmentedControl, {
+				value: (cfg.appearance === 'light' || cfg.appearance === 'dark') ? cfg.appearance : 'auto',
+				options: [['light', t('themeLight')], ['dark', t('themeDark')], ['auto', t('themeAuto')]],
+				onChange: function (v) { if (!busy) applyPatch({ appearance: v }); }
+			})
+		),
+		react.createElement('div', { style: rowCss },
+			react.createElement('div', null,
+				react.createElement('div', { style: { fontWeight: '600' } }, t('cfgRefreshLabel')),
+				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } }, t('cfgRefreshDesc'))
+			),
+			react.createElement(SegmentedControl, {
+				value: (typeof cfg.statsRefreshSec === 'number' && [60, 180, 300, 600, 1800, 0].indexOf(cfg.statsRefreshSec) >= 0) ? cfg.statsRefreshSec : DEFAULT_CONFIG.statsRefreshSec,
+				options: [[60, t('refresh60s')], [180, t('refresh180s')], [300, t('refresh300s')], [600, t('refresh600s')], [1800, t('refresh1800s')], [0, t('refreshManual')]],
+				onChange: function (v) { if (!busy) applyPatch({ statsRefreshSec: v }); }
+			})
 		),
 		react.createElement('div', { style: rowCss },
 			react.createElement('div', null,

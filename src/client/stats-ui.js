@@ -173,6 +173,89 @@ function SpinnerCircleSvg() {
 	);
 }
 
+function RefreshSvg(props) {
+	var spinning = Boolean(props && props.spin);
+	return react.createElement('svg', {
+		width: '12', height: '12', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+		strokeWidth: '2.2', strokeLinecap: 'round', strokeLinejoin: 'round',
+		className: spinning ? 'ncm-vinyl-spin' : '',
+		style: { display: 'block', flexShrink: 0, animationDuration: '0.75s' }
+	},
+		react.createElement('path', { d: 'M21 12a9 9 0 1 1-2.64-6.36L21 8' }),
+		react.createElement('polyline', { points: '21 3 21 8 16 8' })
+	);
+}
+
+function SegmentedControl(props) {
+	var items = (props && Array.isArray(props.items)) ? props.items : [];
+	var value = props ? props.value : '';
+	var onChange = props ? props.onChange : null;
+	var boxRef = react.useRef ? react.useRef(null) : { current: null };
+	var indState = react.useState({ left: 0, width: 0, ready: false });
+	var ind = indState[0];
+	var setInd = indState[1];
+
+	if (react.useEffect) {
+		react.useEffect(function () {
+			var box = boxRef && boxRef.current;
+			if (!box || typeof box.querySelector !== 'function') return;
+			var measure = function () {
+				try {
+					var activeBtn = box.querySelector('[data-seg-active="1"]');
+					if (activeBtn && typeof activeBtn.offsetLeft === 'number' && activeBtn.offsetWidth > 0) {
+						setInd({ left: activeBtn.offsetLeft, width: activeBtn.offsetWidth, ready: true });
+					}
+				} catch (_) {}
+			};
+			measure();
+			var t1 = setTimeout(measure, 60);
+			return function () { clearTimeout(t1); };
+		}, [value, items.length]);
+	}
+
+	return react.createElement('div', {
+		ref: boxRef,
+		style: Object.assign({}, S.segBox, { position: 'relative' })
+	},
+		ind.ready ? react.createElement('span', {
+			'aria-hidden': 'true',
+			style: {
+				position: 'absolute',
+				top: '3px',
+				bottom: '3px',
+				left: ind.left + 'px',
+				width: ind.width + 'px',
+				borderRadius: '7px',
+				border: '1px solid rgba(236,65,65,0.45)',
+				background: 'var(--dsw-alias-bg-overlay, #FFFFFF)',
+				boxShadow: '0 1px 4px rgba(236,65,65,0.10)',
+				pointerEvents: 'none',
+				transition: 'left 0.24s cubic-bezier(0.22, 1, 0.36, 1), width 0.24s cubic-bezier(0.22, 1, 0.36, 1)',
+				zIndex: 0
+			}
+		}) : null,
+		items.map(function (p) {
+			var active = value === p[0];
+			var btnStyle = ind.ready
+				? {
+					position: 'relative', zIndex: 1, font: 'inherit', cursor: 'pointer',
+					border: '1px solid transparent', borderRadius: '7px', padding: '4px 10px',
+					fontSize: '12px', fontWeight: active ? '600' : '400', background: 'transparent',
+					color: active ? '#EC4141' : 'var(--dsw-alias-label-secondary)',
+					transition: 'color 0.18s ease'
+				}
+				: S.segItem(active);
+			return react.createElement('button', {
+				key: p[0],
+				type: 'button',
+				'data-seg-active': active ? '1' : '0',
+				style: btnStyle,
+				onClick: function () { if (typeof onChange === 'function') onChange(p[0]); }
+			}, p[1]);
+		})
+	);
+}
+
 function SidebarRhythmIcon(props) {
 	var size = (props && Number(props.size)) || 16;
 	return react.createElement(VinylDiscSvg, { size: size, spin: Boolean(props && props.active) });
@@ -689,6 +772,12 @@ function NetEaseStatsSectionInner(props) {
 	var hoverModelState = react.useState('');
 	var hoverModel = hoverModelState[0];
 	var setHoverModel = hoverModelState[1];
+	var refreshingState = react.useState(false);
+	var refreshing = refreshingState[0];
+	var setRefreshing = refreshingState[1];
+	var refreshedState = react.useState(false);
+	var refreshedDone = refreshedState[0];
+	var setRefreshedDone = refreshedState[1];
 
 	var runUpdateCheck = function (force) {
 		if (typeof fetch !== 'function') return;
@@ -701,6 +790,10 @@ function NetEaseStatsSectionInner(props) {
 	};
 
 	react.useEffect(function () { runUpdateCheck(false); }, []);
+
+	var refreshSec = (data && data.config && typeof data.config.statsRefreshSec === 'number' && [60, 180, 300, 600, 1800, 0].indexOf(data.config.statsRefreshSec) >= 0)
+		? data.config.statsRefreshSec
+		: DEFAULT_CONFIG.statsRefreshSec;
 
 	react.useEffect(function () {
 		var alive = true;
@@ -720,15 +813,20 @@ function NetEaseStatsSectionInner(props) {
 				.catch(function (e) { if (alive) setErr(String(e && e.message ? e.message : e)); });
 		};
 		load(tick > 0);
-		var timer = setInterval(function () { load(false); }, 60000);
-		var onVis = function () { if (typeof document !== 'undefined' && document.visibilityState === 'visible') load(false); };
+		var timer = refreshSec > 0 ? setInterval(function () { load(false); }, refreshSec * 1000) : null;
+		var onVis = function () { if (typeof document !== 'undefined' && document.visibilityState === 'visible' && refreshSec > 0) load(false); };
+		var onCfgChange = function () {
+			if (alive && sharedPayload) setData(sharedPayload);
+		};
 		if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVis);
+		if (typeof window !== 'undefined') window.addEventListener('ncm-stats-config-changed', onCfgChange);
 		return function () {
 			alive = false;
-			clearInterval(timer);
+			if (timer) clearInterval(timer);
 			if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVis);
+			if (typeof window !== 'undefined') window.removeEventListener('ncm-stats-config-changed', onCfgChange);
 		};
-	}, [tick]);
+	}, [tick, refreshSec]);
 
 	if (t === void 0) return null;
 
@@ -792,10 +890,21 @@ function NetEaseStatsSectionInner(props) {
 				headerStreak > 0 ? react.createElement('span', { style: { fontSize: '11.5px', padding: '2px 10px', borderRadius: '999px', background: 'rgba(236,65,65,0.12)', color: '#EC4141', fontWeight: '600', fontVariantNumeric: 'tabular-nums' } }, fmtTpl(t('streakBadge'), { n: headerStreak })) : null
 			),
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px', position: 'relative' } },
-				(upd && upd.hasUpdate) ? react.createElement('span', {
-					onClick: openPluginSettingsPage,
-					style: { fontSize: '11.5px', fontWeight: '600', color: '#EC4141', cursor: 'pointer', whiteSpace: 'nowrap' }
-				}, t('newVersionLabel') + ' v' + upd.latestVersion) : null,
+				react.createElement('span', {
+					onClick: (upd && upd.hasUpdate) ? openPluginSettingsPage : undefined,
+					style: {
+						display: 'inline-flex', alignItems: 'center', gap: '6px',
+						fontSize: '11.5px', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap',
+						cursor: (upd && upd.hasUpdate) ? 'pointer' : 'default'
+					}
+				},
+					react.createElement('strong', { style: { color: '#EC4141', fontWeight: '700' } }, 'v' + ((data && data.version) || PLUGIN_VERSION)),
+					(upd && upd.hasUpdate)
+						? react.createElement('span', { style: { padding: '1px 7px', borderRadius: '999px', background: 'rgba(236,65,65,0.14)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
+						: (upd && upd.enabled !== false && !upd.error
+							? react.createElement('span', { style: { color: 'var(--ncm-gold, #B87014)', fontWeight: '500' } }, '✓ ' + t('latestLabel'))
+							: null)
+				),
 				react.createElement('button', {
 					type: 'button',
 					disabled: updBusy,
@@ -1028,38 +1137,65 @@ function NetEaseStatsSectionInner(props) {
 	}
 	var hNightSharePct = hTotalVal > 0 ? Math.round((hNightVal / hTotalVal) * 100) : 0;
 
+	var handleWinChange = function (nextWin) {
+		setWinId(nextWin);
+		if (selDate) {
+			var nextDaily = nextWin === '1y' ? daily365 : daily182;
+			var nextDays = winDaysMap[nextWin] || 182;
+			var nextStart = Math.max(0, nextDaily.length - nextDays);
+			var kept = false;
+			if (nextWin === 'today') kept = selDate === todayKey;
+			else {
+				for (var ni = nextStart; ni < nextDaily.length; ni++) {
+					if (nextDaily[ni].date === selDate) { kept = true; break; }
+				}
+			}
+			if (!kept) setSelDate('');
+		}
+	};
+	var handleManualRefresh = function () {
+		if (refreshing) return;
+		setRefreshing(true);
+		setRefreshedDone(false);
+		sharedEtag = '';
+		var startedAt = Date.now();
+		fetchStats(true).then(function (payload) {
+			if (payload) setData(payload);
+			var wait = Math.max(0, 380 - (Date.now() - startedAt));
+			setTimeout(function () {
+				setRefreshing(false);
+				setRefreshedDone(true);
+				setTimeout(function () { setRefreshedDone(false); }, 1300);
+			}, wait);
+		}).catch(function () {
+			setRefreshing(false);
+		});
+	};
 	var ctrlBar = react.createElement('div', { style: S.ctrlRow },
-		react.createElement('div', { style: S.segBox },
-			[['weighted', t('mWeighted')], ['total', t('mTotal')], ['net', t('mNet')], ['calls', t('mCalls')]].map(function (p) {
-				return react.createElement('button', { key: p[0], style: S.segItem(metric === p[0]), onClick: function () { setMetric(p[0]); } }, p[1]);
-			})
+		react.createElement(SegmentedControl, {
+			items: [['weighted', t('mWeighted')], ['total', t('mTotal')], ['net', t('mNet')], ['calls', t('mCalls')]],
+			value: metric,
+			onChange: setMetric
+		}),
+		react.createElement(SegmentedControl, {
+			items: [['today', t('wToday')], ['7d', t('w7d')], ['30d', t('w30d')], ['90d', t('w90d')], ['6m', t('wHalfYear')], ['1y', t('wYear')]],
+			value: winId,
+			onChange: handleWinChange
+		}),
+		react.createElement('button', {
+			type: 'button',
+			disabled: refreshing,
+			className: 'ncm-btn-interactive',
+			style: Object.assign({}, S.btn, {
+				display: 'inline-flex', alignItems: 'center', gap: '5px',
+				borderColor: refreshing ? 'rgba(236,65,65,0.48)' : (refreshedDone ? 'var(--ncm-gold-border, rgba(184,112,20,0.42))' : undefined),
+				color: refreshing ? '#EC4141' : (refreshedDone ? 'var(--ncm-gold, #B87014)' : S.btn.color)
+			}),
+			onClick: handleManualRefresh
+		},
+			refreshedDone ? null : react.createElement(RefreshSvg, { spin: refreshing }),
+			refreshing ? t('refreshing') : (refreshedDone ? ('✓ ' + t('refreshed')) : t('refresh'))
 		),
-		react.createElement('div', { style: S.segBox },
-			[['today', t('wToday')], ['7d', t('w7d')], ['30d', t('w30d')], ['90d', t('w90d')], ['6m', t('wHalfYear')], ['1y', t('wYear')]].map(function (p) {
-				return react.createElement('button', {
-					key: p[0],
-					style: S.segItem(winId === p[0]),
-					onClick: function () {
-						var nextWin = p[0];
-						setWinId(nextWin);
-						if (selDate) {
-							var nextDaily = nextWin === '1y' ? daily365 : daily182;
-							var nextDays = winDaysMap[nextWin] || 182;
-							var nextStart = Math.max(0, nextDaily.length - nextDays);
-							var kept = false;
-							if (nextWin === 'today') kept = selDate === todayKey;
-							else {
-								for (var ni = nextStart; ni < nextDaily.length; ni++) {
-									if (nextDaily[ni].date === selDate) { kept = true; break; }
-								}
-							}
-							if (!kept) setSelDate('');
-						}
-					}
-				}, p[1]);
-			})
-		),
-		react.createElement('button', { style: S.btn, onClick: function () { sharedEtag = ''; setTick(function (k) { return k + 1; }); } }, t('refresh')),
 		react.createElement('button', { style: S.btn, onClick: function () { downloadCsv(activeDaily); } }, t('exportCsv')),
 		react.createElement('button', {
 			style: S.btnRed,
@@ -1092,58 +1228,84 @@ function NetEaseStatsSectionInner(props) {
 	);
 
 	var mainFormulaKey = metric === 'total' ? 'kpiFormulaTotal' : metric === 'net' ? 'kpiFormulaNet' : metric === 'calls' ? 'kpiFormulaCalls' : 'kpiFormulaWeighted';
-	var miniHelpStyle = {
-		display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-		width: '17px', height: '17px', borderRadius: '50%',
-		border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent',
-		color: 'var(--dsw-alias-label-tertiary)', fontSize: '10.5px', fontWeight: '700', cursor: 'help', padding: 0
-	};
 	var kpiCards = react.createElement('div', { style: S.kpiGrid },
-		react.createElement('div', { className: 'ncm-kpi-card', style: S.kpiCard },
-			react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' } },
-				react.createElement('div', { style: Object.assign({}, S.kpiLabel, { marginBottom: 0 }) }, t(mainLabelKey)),
-				react.createElement('span', {
-					style: Object.assign({}, miniHelpStyle, kpiTip === 'main' ? { borderColor: '#EC4141', color: '#EC4141' } : null),
-					onMouseEnter: function () { setKpiTip('main'); },
-					onMouseLeave: function () { setKpiTip(''); }
-				}, '?')
-			),
+		react.createElement('div', {
+			className: 'ncm-kpi-card', style: S.kpiCard,
+			onMouseEnter: function () { setKpiTip('main'); },
+			onMouseLeave: function () { setKpiTip(''); }
+		},
+			react.createElement('div', { style: S.kpiLabel }, t(mainLabelKey)),
 			kpiTip === 'main' ? react.createElement('div', {
-				className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, { right: '10px', top: '34px', width: '280px' })
+				className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, { left: '12px', top: 'calc(100% + 6px)', width: '290px' })
 			},
-				react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px' } }, t('kpiFormulaTitle')),
-				react.createElement('div', { style: { color: 'var(--ncm-gold, #C67D1A)', fontWeight: '600', marginBottom: '5px' } }, t(mainFormulaKey)),
-				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)' } }, t('kpiFormulaDesc'))
+				react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px', display: 'flex', justifyContent: 'space-between', gap: '8px' } },
+					react.createElement('span', null, t('kpiFormulaTitle')),
+					react.createElement('span', { style: { color: '#EC4141' } }, fmtMetric(mainVal, metric))
+				),
+				react.createElement('div', { style: { color: 'var(--ncm-gold, #B87014)', fontWeight: '600', marginBottom: '4px' } }, t(mainFormulaKey)),
+				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-secondary)', marginBottom: '4px' } },
+					fmtTpl(t('hoverBreakdownSub'), { unc: fmtTok(totUnc), cr: fmtTok(totCR), out: fmtTok(totOut) }) + ' · ' + fmtTpl(t('modelPlays'), { n: fmtInt(totReq) })
+				),
+				react.createElement('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t('kpiFormulaDesc'))
 			) : null,
 			react.createElement('div', { style: S.kpiVal }, fmtMetric(mainVal, metric)),
 			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiMainSub'), { unc: fmtTok(totUnc), cr: fmtTok(totCR), out: fmtTok(totOut) }))
 		),
-		react.createElement('div', { className: 'ncm-kpi-card', style: S.kpiCard },
-			react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' } },
-				react.createElement('div', { style: Object.assign({}, S.kpiLabel, { marginBottom: 0 }) }, t('kpiHitRate')),
-				react.createElement('span', {
-					style: Object.assign({}, miniHelpStyle, kpiTip === 'hit' ? { borderColor: 'var(--ncm-gold, #C67D1A)', color: 'var(--ncm-gold, #C67D1A)' } : null),
-					onMouseEnter: function () { setKpiTip('hit'); },
-					onMouseLeave: function () { setKpiTip(''); }
-				}, '?')
-			),
+		react.createElement('div', {
+			className: 'ncm-kpi-card', style: S.kpiCard,
+			onMouseEnter: function () { setKpiTip('hit'); },
+			onMouseLeave: function () { setKpiTip(''); }
+		},
+			react.createElement('div', { style: S.kpiLabel }, t('kpiHitRate')),
 			kpiTip === 'hit' ? react.createElement('div', {
-				className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, { right: '10px', top: '34px', width: '270px' })
+				className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, { right: '12px', top: 'calc(100% + 6px)', width: '286px' })
 			},
-				react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px' } }, t('kpiHitFormulaTitle')),
-				react.createElement('div', { style: { color: 'var(--ncm-gold, #C67D1A)', fontWeight: '600', marginBottom: '5px' } }, t('kpiHitFormulaEq')),
-				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)' } }, t('kpiHitFormulaDesc'))
+				react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px', display: 'flex', justifyContent: 'space-between', gap: '8px' } },
+					react.createElement('span', null, t('kpiHitFormulaTitle')),
+					react.createElement('span', { style: { color: 'var(--ncm-gold, #B87014)' } }, avgHitRate.toFixed(2) + '%')
+				),
+				react.createElement('div', { style: { color: 'var(--ncm-gold, #B87014)', fontWeight: '600', marginBottom: '4px' } }, t('kpiHitFormulaEq')),
+				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-secondary)', marginBottom: '4px' } },
+					fmtTok(totCR) + ' ÷ ' + fmtTok(totIn) + (totReas > 0 ? fmtTpl(t('kpiHitSubReas'), { n: fmtTok(totReas) }) : '')
+				),
+				react.createElement('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t('kpiHitFormulaDesc'))
 			) : null,
-			react.createElement('div', { style: Object.assign({}, S.kpiVal, { color: 'var(--ncm-gold, #C67D1A)' }) }, avgHitRate.toFixed(2) + '%'),
+			react.createElement('div', { style: Object.assign({}, S.kpiVal, { color: 'var(--ncm-gold, #B87014)' }) }, avgHitRate.toFixed(2) + '%'),
 			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiHitSubIn'), { n: fmtTok(totIn) }) + (totReas > 0 ? fmtTpl(t('kpiHitSubReas'), { n: fmtTok(totReas) }) : ''))
 		),
-		react.createElement('div', { className: 'ncm-kpi-card', style: S.kpiCard },
+		react.createElement('div', {
+			className: 'ncm-kpi-card', style: S.kpiCard,
+			onMouseEnter: function () { setKpiTip('active'); },
+			onMouseLeave: function () { setKpiTip(''); }
+		},
 			react.createElement('div', { style: S.kpiLabel }, t('kpiActive')),
+			kpiTip === 'active' ? react.createElement('div', {
+				className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, { left: '12px', top: 'calc(100% + 6px)', width: '280px' })
+			},
+				react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px' } }, t('kpiActiveTipTitle')),
+				react.createElement('div', { style: { color: 'var(--ncm-gold, #B87014)', fontWeight: '600', marginBottom: '4px' } },
+					fmtTpl(t('kpiActiveTipEq'), { avg: fmtMetric(avgPerActiveDay, metric), streak: streakDays })
+				),
+				react.createElement('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t('kpiActiveTipDesc'))
+			) : null,
 			react.createElement('div', { style: S.kpiVal }, fmtTpl(t('kpiDaysVal'), { n: activeDaysCount })),
 			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiPeakSub'), { date: peakDay.date, val: fmtMetric(peakDay.val, metric) }))
 		),
-		react.createElement('div', { className: 'ncm-kpi-card', style: S.kpiCard },
+		react.createElement('div', {
+			className: 'ncm-kpi-card', style: S.kpiCard,
+			onMouseEnter: function () { setKpiTip('scope'); },
+			onMouseLeave: function () { setKpiTip(''); }
+		},
 			react.createElement('div', { style: S.kpiLabel }, t('kpiScope')),
+			kpiTip === 'scope' ? react.createElement('div', {
+				className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, { right: '12px', top: 'calc(100% + 6px)', width: '280px' })
+			},
+				react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px' } }, t('kpiScopeTipTitle')),
+				react.createElement('div', { style: { color: 'var(--ncm-gold, #B87014)', fontWeight: '600', marginBottom: '4px' } },
+					fmtTpl(t('kpiScopeTipEq'), { main: scopeMainCount, sub: scopeSubCount, total: scopeTotalCount })
+				),
+				react.createElement('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, t('kpiScopeTipDesc'))
+			) : null,
 			react.createElement('div', { style: S.kpiVal }, fmtTpl(t('kpiMainAlbumVal'), { n: scopeMainCount })),
 			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiScopeSub'), { total: scopeTotalCount, sub: scopeSubCount }))
 		)
@@ -1152,10 +1314,11 @@ function NetEaseStatsSectionInner(props) {
 	var dailyCard = react.createElement('div', { style: S.cardBox },
 		react.createElement('div', { style: S.cardHead },
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } }, react.createElement(EqBarsSvg, { size: 14 }), react.createElement('h3', { style: S.cardTitle }, t('secDaily'))),
-			react.createElement('div', { style: S.segBox },
-				react.createElement('button', { style: S.segItem(chartTab === 'grid'), onClick: function () { setChartTab('grid'); } }, t('tabGrid')),
-				react.createElement('button', { style: S.segItem(chartTab === 'trend'), onClick: function () { setChartTab('trend'); } }, t('tabTrend'))
-			)
+			react.createElement(SegmentedControl, {
+				items: [['grid', t('tabGrid')], ['trend', t('tabTrend')]],
+				value: chartTab,
+				onChange: setChartTab
+			})
 		),
 		react.createElement('p', { style: S.cardSub }, t('secDailyHint')),
 		chartTab === 'grid'
@@ -1166,10 +1329,11 @@ function NetEaseStatsSectionInner(props) {
 	var modelCard = react.createElement('div', { style: S.cardBox },
 		react.createElement('div', { style: S.cardHead },
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } }, react.createElement(HeadphoneSvg, null), react.createElement('h3', { style: S.cardTitle }, t('secModel'))),
-			react.createElement('div', { style: S.segBox },
-				react.createElement('button', { style: S.segItem(modelTab === 'models'), onClick: function () { setModelTab('models'); } }, t('tabModels')),
-				react.createElement('button', { style: S.segItem(modelTab === 'providers'), onClick: function () { setModelTab('providers'); } }, t('tabProviders'))
-			)
+			react.createElement(SegmentedControl, {
+				items: [['models', t('tabModels')], ['providers', t('tabProviders')]],
+				value: modelTab,
+				onChange: setModelTab
+			})
 		),
 		react.createElement('p', { style: S.cardSub }, t('secModelHint')),
 		groupRows.length === 0
@@ -1286,23 +1450,9 @@ function NetEaseStatsSectionInner(props) {
 	);
 
 	var updateBar = react.createElement('div', {
-		style: {
-			display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between',
-			gap: '10px', padding: '10px 14px', borderRadius: '10px',
-			border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-card-fill)', fontSize: '12px'
-		}
+		style: { display: 'flex', justifyContent: 'flex-end', marginTop: '4px' }
 	},
-		react.createElement('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-			react.createElement('strong', { style: { color: '#EC4141' } }, 'dsh-theme-netease-red v' + ((data && data.version) || PLUGIN_VERSION)),
-			upd && upd.hasUpdate
-				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
-				: (upd && upd.enabled !== false && !upd.error
-					? react.createElement('span', { style: { color: 'var(--ncm-gold, #C67D1A)' } }, '✓ ' + t('latestLabel'))
-					: null)
-		),
-		react.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } },
-			react.createElement('button', { style: S.btn, onClick: function () { downloadDiagLog(err); } }, t('exportDiag'))
-		)
+		react.createElement('button', { className: 'ncm-btn-interactive', style: S.btn, onClick: function () { downloadDiagLog(err); } }, t('exportDiag'))
 	);
 
 	return react.createElement('div', {
@@ -1341,13 +1491,14 @@ function apply(ctx) {
 
 		syncSaveTokenStrip(computeShouldHideSaveToken(sharedPayload && sharedPayload.config));
 		syncOfficialContextPill(computeShouldHideOfficialCtx(sharedPayload && sharedPayload.config));
+		if (sharedPayload && sharedPayload.config) syncThemeAppearance(sharedPayload.config.appearance);
 		var unmountEqDock = mountEqDock();
 		var stopDomEnhancer = installNcmDomEnhancer();
 		return function () {
 			stopDomEnhancer();
 			unmountEqDock();
 			cleanupAllMiniEq();
-			syncThemeAppearance('light');
+			syncThemeAppearance('auto');
 			ncmWasStreaming = false;
 			ncmActiveSessionIds = [];
 			syncSaveTokenStrip(false);

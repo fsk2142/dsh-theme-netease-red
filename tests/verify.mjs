@@ -1323,7 +1323,7 @@ assert.ok(!existsSync(join(root, 'dsh-theme-netease-red-0.1.16.tgz')), '根目�
 	assert.ok(releaseWf.indexOf('NODE_AUTH_TOKEN') < releaseWf.indexOf('steps:'), 'v0.1.17 P0-1: NODE_AUTH_TOKEN 必须定义在 job 级 env 中，否则 step.if 永远为 false');
 	assert.ok(readme.includes('ncm-red-fold-v2.json') && !readme.includes('ncm-red-fold-v1.json'), 'v0.1.17 P1: README 缓存文件名应与代码一致（ncm-red-fold-v2.json）');
 	assert.ok(!darkHtmlBlock[0].includes('--dsw-alias-bg-layer-1'), 'v0.1.17: html[data-ncm-theme="dark"] 不应保留被 body inline style 压制的 --dsw-alias-* 变量');
-	assert.ok(clientCode.includes('html[data-ncm-theme="dark"] [data-composer-card]') && clientCode.includes('0 0 0 5px #1D1B21'), 'v0.1.17 P2: 手动 dark 模式必须覆盖输入框与胶囊的深色 box-shadow 光环');
+	assert.ok(clientCode.includes('html[data-ncm-theme="dark"] [data-composer-card]') && clientCode.includes('0 0 0 2.5px #1D1B21'), 'v0.1.17 P2: 手动 dark 模式必须覆盖输入框与胶囊的深色 box-shadow 光环');
 	// v0.1.17 零闪烁与消除双层重影专项测试：同步拦截 nodeValue / data / textContent / setAttribute，卸载后完整还原
 	{
 		class FakeNode {

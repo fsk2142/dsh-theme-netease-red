@@ -158,8 +158,8 @@ var ncmMediaQueryCleanup = null;
 function applyResolvedAppearance(mode) {
 	try {
 		if (typeof document === 'undefined' || !document.documentElement) return;
-		if (mode === 'dark') {
-			document.documentElement.setAttribute('data-ncm-theme', 'dark');
+		if (mode === 'dark' || mode === 'light') {
+			document.documentElement.setAttribute('data-ncm-theme', mode);
 		} else {
 			// auto 模式交由宿主主题引擎 dual 令牌原生控制浅/暗色，不与宿主暗色模式打架
 			document.documentElement.removeAttribute('data-ncm-theme');
