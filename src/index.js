@@ -640,6 +640,38 @@ function foldSamplesToHourly(samples) {
 	return { tokens, requests };
 }
 
+function foldSamplesToHourlySlices(samples) {
+	const map = new Map();
+	for (const s of samples) {
+		const h = Number.isInteger(s.hour) && s.hour >= 0 && s.hour < 24
+			? s.hour
+			: (s.time ? new Date(s.time).getHours() : -1);
+		if (h < 0 || h >= 24) continue;
+		const k = `${s.day}|${h}|${s.model}|${s.provider}`;
+		let sl = map.get(k);
+		if (!sl) {
+			sl = {
+				date: s.day,
+				hour: h,
+				model: s.model,
+				provider: s.provider,
+				uncached: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				output: 0,
+				requests: 0
+			};
+			map.set(k, sl);
+		}
+		sl.uncached += s.cacheMiss || 0;
+		sl.cacheRead += s.cacheRead || 0;
+		sl.cacheWrite += s.cacheWrite || 0;
+		sl.output += s.output || 0;
+		sl.requests += 1;
+	}
+	return [...map.values()];
+}
+
 /** O(1) 流式遥测叠加：复用已缓存的历史基线，在流式吐字期间无需重扫全部历史事件 */
 function overlayLiveTelemetry(baseRes, live) {
 	if (!live || !live.streaming) return baseRes.telemetry;
@@ -737,10 +769,10 @@ function loadDiskFoldCache(filePath) {
 	try {
 		if (!filePath || !existsSync(filePath)) return new Map();
 		const raw = JSON.parse(readFileSync(filePath, 'utf8'));
-		if (!raw || raw.v !== 2 || typeof raw.entries !== 'object' || raw.entries === null) return new Map();
+		if (!raw || raw.v !== 3 || typeof raw.entries !== 'object' || raw.entries === null) return new Map();
 		const map = new Map();
 		for (const [id, entry] of Object.entries(raw.entries)) {
-			if (entry && typeof entry.key === 'string' && Array.isArray(entry.slices) && entry.hourly && Array.isArray(entry.hourly.tokens) && entry.hourly.tokens.length === 24) {
+			if (entry && typeof entry.key === 'string' && Array.isArray(entry.slices) && Array.isArray(entry.hourlySlices) && entry.hourly && Array.isArray(entry.hourly.tokens) && entry.hourly.tokens.length === 24) {
 				map.set(id, entry);
 			}
 		}
@@ -759,12 +791,12 @@ function saveDiskFoldCache(filePath, map) {
 		for (const [id, v] of map.entries()) {
 			// 只持久化磁盘已落盘会话的紧凑预聚合摘要，跳过易变 live:* 条目
 			if (v && typeof v.key === 'string' && v.key.startsWith('rev:')) {
-				entries[id] = { key: v.key, isSubagent: Boolean(v.isSubagent), slices: v.slices, hourly: v.hourly || null };
+				entries[id] = { key: v.key, isSubagent: Boolean(v.isSubagent), slices: v.slices, hourly: v.hourly || null, hourlySlices: Array.isArray(v.hourlySlices) ? v.hourlySlices : [] };
 			}
 		}
 		const tmp = filePath + '.tmp.' + process.pid;
 		try {
-			writeFileSync(tmp, JSON.stringify({ v: 2, savedAt: Date.now(), entries }), 'utf8');
+			writeFileSync(tmp, JSON.stringify({ v: 3, savedAt: Date.now(), entries }), 'utf8');
 			renameSync(tmp, filePath);
 		} catch {
 			try { unlinkSync(tmp); } catch {}
@@ -813,10 +845,37 @@ export function aggregate(now, allSamples, sessionSummaries, titleMap, totalScan
 	const todayKey = localDayKey(now);
 
 	const sliceMap = new Map();
+	const hourlySliceMap = new Map();
 	const sessionMap = new Map();
+	const sessionScopeMap = new Map();
 	const hourlyTokens = new Array(24).fill(0);
 	const hourlyRequests = new Array(24).fill(0);
 	let allTotalTokens = 0;
+
+	const recordSessionScope = (sessionId, isSubagent, dateStr, model, provider) => {
+		if (!sessionId || !dateStr) return;
+		let sc = sessionScopeMap.get(sessionId);
+		if (!sc) {
+			sc = { isSubagent: Boolean(isSubagent), combos: new Set() };
+			sessionScopeMap.set(sessionId, sc);
+		}
+		sc.combos.add(`${dateStr}|${model || ''}|${provider || ''}`);
+	};
+
+	const addHourlySlice = (dateStr, h, model, provider, unc, cr, cw, out, reqs) => {
+		if (!dateStr || !daily365Map.has(dateStr) || !Number.isInteger(h) || h < 0 || h >= 24) return;
+		const k = `${dateStr}|${h}|${model}|${provider}`;
+		let hsl = hourlySliceMap.get(k);
+		if (!hsl) {
+			hsl = { date: dateStr, hour: h, model, provider, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, requests: 0 };
+			hourlySliceMap.set(k, hsl);
+		}
+		hsl.uncached += unc;
+		hsl.cacheRead += cr;
+		hsl.cacheWrite += cw;
+		hsl.output += out;
+		hsl.requests += reqs;
+	};
 
 	const addToBucket = (bucket, s, total, net, weighted) => {
 		bucket.uncachedInputTokens += s.cacheMiss;
@@ -883,11 +942,17 @@ export function aggregate(now, allSamples, sessionSummaries, titleMap, totalScan
 		if (sessionId && !sessionMap.has(sessionId)) {
 			sessionMap.set(sessionId, { id: sessionId, isSubagent: Boolean(isSubagent) });
 		}
+		recordSessionScope(sessionId, isSubagent, dayKey, slIn.model, slIn.provider);
 	};
 
 	for (const s of allSamples) {
 		if (s && Array.isArray(s.slices)) {
 			for (const slIn of s.slices) addSlice(s.id, s.isSubagent, slIn);
+			if (Array.isArray(s.hourlySlices)) {
+				for (const hs of s.hourlySlices) {
+					addHourlySlice(hs.date, hs.hour, hs.model, hs.provider, hs.uncached || 0, hs.cacheRead || 0, hs.cacheWrite || 0, hs.output || 0, hs.requests || 0);
+				}
+			}
 			if (s.hourly && Array.isArray(s.hourly.tokens) && Array.isArray(s.hourly.requests)) {
 				for (let h = 0; h < 24; h++) {
 					hourlyTokens[h] += Number(s.hourly.tokens[h]) || 0;
@@ -900,8 +965,13 @@ export function aggregate(now, allSamples, sessionSummaries, titleMap, totalScan
 				? s.hour
 				: (s.time ? new Date(s.time).getHours() : -1);
 			if (h >= 0 && h < 24) {
-				hourlyTokens[h] += (s.cacheMiss || 0) + (s.cacheRead || 0) + (s.cacheWrite || 0) + (s.output || 0);
+				const unc = s.cacheMiss || 0;
+				const cr = s.cacheRead || 0;
+				const cw = s.cacheWrite || 0;
+				const out = s.output || 0;
+				hourlyTokens[h] += unc + cr + cw + out;
 				hourlyRequests[h] += 1;
+				addHourlySlice(s.day || (s.time ? localDayKey(s.time) : ''), h, s.model || 'unknown', s.provider || 'unknown', unc, cr, cw, out, 1);
 			}
 		}
 	}
@@ -928,11 +998,18 @@ export function aggregate(now, allSamples, sessionSummaries, titleMap, totalScan
 		else mainSessionCount += 1;
 	}
 
+	const sessionScopes = [...sessionScopeMap.values()].map((sc) => ({
+		isSubagent: sc.isSubagent,
+		combos: [...sc.combos]
+	}));
+
 	return {
 		todayKey,
 		daily182: [...daily182Map.values()],
 		daily365: [...daily365Map.values()],
 		slices: [...sliceMap.values()],
+		hourlySlices: [...hourlySliceMap.values()],
+		sessionScopes,
 		hourly: {
 			tokens: hourlyTokens,
 			requests: hourlyRequests,
@@ -1348,8 +1425,8 @@ function mountWebStats(webCtx, getConnection) {
 					: `rev:${entry.revision}`;
 
 				const hit = sessionFoldCache.get(entry.id);
-				if (hit && hit.key === cacheKey && Array.isArray(hit.slices) && hit.hourly) {
-					compactSessions.push({ id: entry.id, isSubagent: hit.isSubagent, slices: hit.slices, hourly: hit.hourly });
+				if (hit && hit.key === cacheKey && Array.isArray(hit.slices) && Array.isArray(hit.hourlySlices) && hit.hourly) {
+					compactSessions.push({ id: entry.id, isSubagent: hit.isSubagent, slices: hit.slices, hourly: hit.hourly, hourlySlices: hit.hourlySlices });
 					return;
 				}
 
@@ -1371,9 +1448,10 @@ function mountWebStats(webCtx, getConnection) {
 				const res = collectSessionSamples(meta, events, st);
 				const compactSlices = foldSamplesToCompact(res.samples);
 				const compactHourly = foldSamplesToHourly(res.samples);
-				sessionFoldCache.set(entry.id, { key: cacheKey, isSubagent, slices: compactSlices, hourly: compactHourly });
+				const compactHourlySlices = foldSamplesToHourlySlices(res.samples);
+				sessionFoldCache.set(entry.id, { key: cacheKey, isSubagent, slices: compactSlices, hourly: compactHourly, hourlySlices: compactHourlySlices });
 				if (!liveSession) diskCacheDirty = true;
-				compactSessions.push({ id: entry.id, isSubagent, slices: compactSlices, hourly: compactHourly });
+				compactSessions.push({ id: entry.id, isSubagent, slices: compactSlices, hourly: compactHourly, hourlySlices: compactHourlySlices });
 			} catch (error) {
 				warn(`netease-red-theme: summarize ${entry.id} failed: ${String(error)}`);
 			}

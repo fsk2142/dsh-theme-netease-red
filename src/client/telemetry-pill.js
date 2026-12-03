@@ -236,9 +236,9 @@ function ComposerTelemetryPillInner(props) {
 				react.createElement('span', {
 					style: {
 						padding: '1px 8px', borderRadius: '6px', fontSize: '11.5px', fontWeight: '600',
-						border: '1px solid ' + ((tel && tel.turnCacheHitPercent >= 50) ? 'rgba(34,160,107,0.35)' : 'rgba(236,65,65,0.35)'),
-						background: (tel && tel.turnCacheHitPercent >= 50) ? 'rgba(34,160,107,0.12)' : 'rgba(236,65,65,0.12)',
-						color: (tel && tel.turnCacheHitPercent >= 50) ? '#22A06B' : '#EC4141',
+						border: '1px solid ' + ((tel && tel.turnCacheHitPercent >= 50) ? 'var(--ncm-gold-border, rgba(198,125,26,0.34))' : 'rgba(236,65,65,0.35)'),
+						background: (tel && tel.turnCacheHitPercent >= 50) ? 'var(--ncm-gold-soft, rgba(198,125,26,0.13))' : 'rgba(236,65,65,0.12)',
+						color: (tel && tel.turnCacheHitPercent >= 50) ? 'var(--ncm-gold, #C67D1A)' : '#EC4141',
 						fontVariantNumeric: 'tabular-nums'
 					}
 				}, t('popCacheRate') + ' ' + (tel ? tel.turnCacheHitPercent.toFixed(2) : '0.00') + '%')
@@ -250,17 +250,17 @@ function ComposerTelemetryPillInner(props) {
 				react.createElement('span', { style: { color: '#EC4141', fontWeight: '600' } }, t('popReasoning') + ' ' + (tel ? tel.reasoningPercent : 0) + '%'),
 				react.createElement('div', { style: { width: '92px', height: '7px', borderRadius: '99px', background: 'var(--dsw-alias-bg-layer-3, #EFEFF2)', overflow: 'hidden', display: 'flex' } },
 					tel && tel.reasoningPercent > 0 ? react.createElement('div', { style: { width: tel.reasoningPercent + '%', background: '#EC4141' } }) : null,
-					react.createElement('div', { style: { width: (tel ? tel.contentPercent : 100) + '%', background: '#3B8B88' } })
+					react.createElement('div', { style: { width: (tel ? tel.contentPercent : 100) + '%', background: 'var(--ncm-gold, #D98A2B)' } })
 				),
-				react.createElement('span', { style: { color: '#3B8B88', fontWeight: '600' } }, t('popContent') + ' ' + (tel ? tel.contentPercent : 100) + '%')
+				react.createElement('span', { style: { color: 'var(--ncm-gold, #D98A2B)', fontWeight: '600' } }, t('popContent') + ' ' + (tel ? tel.contentPercent : 100) + '%')
 			)
 		),
 		(shouldHideSt && stInfo)
 			? react.createElement('div', { style: Object.assign({}, rowStyle, { marginBottom: '10px' }) },
 				react.createElement('span', { style: labelStyle }, t('popSaverEngine')),
 				react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px' } },
-					react.createElement('span', { style: Object.assign({}, valStyle, { color: '#22A06B' }) }, fmtTpl(t('popSavedText'), { n: fmtTok(stInfo.avoidedTokens) })),
-					react.createElement('span', { style: { padding: '1px 7px', borderRadius: '6px', fontSize: '11px', background: 'rgba(34,160,107,0.12)', color: '#22A06B', fontWeight: '600' } }, fmtTpl(t('popCompressedText'), { n: fmtInt(stInfo.compressed) }))
+					react.createElement('span', { style: Object.assign({}, valStyle, { color: 'var(--ncm-gold, #C67D1A)' }) }, fmtTpl(t('popSavedText'), { n: fmtTok(stInfo.avoidedTokens) })),
+					react.createElement('span', { style: { padding: '1px 7px', borderRadius: '6px', fontSize: '11px', background: 'var(--ncm-gold-soft, rgba(198,125,26,0.13))', color: 'var(--ncm-gold, #C67D1A)', fontWeight: '600' } }, fmtTpl(t('popCompressedText'), { n: fmtInt(stInfo.compressed) }))
 				)
 			)
 			: null,
@@ -270,7 +270,7 @@ function ComposerTelemetryPillInner(props) {
 		),
 		react.createElement('div', { style: rowStyle },
 			react.createElement('span', { style: labelStyle }, t('popCacheHit')),
-			react.createElement('span', { style: Object.assign({}, valStyle, { color: avgCache >= 50 ? '#22A06B' : '#EC4141' }) }, avgCache.toFixed(2) + '%')
+			react.createElement('span', { style: Object.assign({}, valStyle, { color: avgCache >= 50 ? 'var(--ncm-gold, #C67D1A)' : '#EC4141' }) }, avgCache.toFixed(2) + '%')
 		),
 		react.createElement('div', { style: rowStyle },
 			react.createElement('span', { style: labelStyle }, t('popUncachedIn')),
@@ -291,7 +291,7 @@ function ComposerTelemetryPillInner(props) {
 						ctxTokens > 0 ? react.createElement('span', { className: 'ncm-playhead-dot' }) : null
 					)
 				),
-				react.createElement('strong', { style: { color: '#22A06B', whiteSpace: 'nowrap', flexShrink: 0 } }, fmtTok(ctxTokens) + '/' + fmtTok(limit) + ' (' + ctxPct + '%)')
+				react.createElement('strong', { style: { color: 'var(--ncm-gold, #C67D1A)', whiteSpace: 'nowrap', flexShrink: 0 } }, fmtTok(ctxTokens) + '/' + fmtTok(limit) + ' (' + ctxPct + '%)')
 			),
 			react.createElement('span', { style: { color: 'var(--dsw-alias-label-tertiary)' } },
 				fmtTpl(t('popTurnsCalls'), { turns: tel ? tel.totalTurns : 0, calls: tel ? tel.totalCalls : 0 }) +
@@ -343,7 +343,7 @@ function ComposerTelemetryPillInner(props) {
 			hasUsage ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
 			hasUsage ? react.createElement('span', null, t('pillCache') + ' ' + avgCache.toFixed(2) + '%') : null,
 			(shouldHideSt && stInfo && stInfo.avoidedTokens > 0) ? react.createElement('span', { className: 'ncm-capsule-sep' }, '·') : null,
-			(shouldHideSt && stInfo && stInfo.avoidedTokens > 0) ? react.createElement('span', { style: { color: '#22A06B', fontWeight: '600' } }, t('pillSaved') + ' ' + fmtTok(stInfo.avoidedTokens)) : null
+			(shouldHideSt && stInfo && stInfo.avoidedTokens > 0) ? react.createElement('span', { style: { color: 'var(--ncm-gold, #C67D1A)', fontWeight: '600' } }, t('pillSaved') + ' ' + fmtTok(stInfo.avoidedTokens)) : null
 		)
 	);
 }

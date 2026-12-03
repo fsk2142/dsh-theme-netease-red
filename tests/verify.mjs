@@ -22,7 +22,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.21', 'package.json version 应为 0.1.21');
+assert.equal(pkg.version, '0.1.22', 'package.json version 应为 0.1.22');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
@@ -743,7 +743,7 @@ assert.ok(clientCode.includes('data-ncm-hide-official-ctx'), '应包含隐藏官
 assert.ok(clientCode.includes('data-ncm-ws-icon="open"') && clientCode.includes('data-ncm-ws-icon="closed"'), '应包含工作区展开/折叠黑胶唱片图标 CSS 规则');
 assert.ok(clientCode.includes('--ncm-composer-bezel') && clientCode.includes('#FAFAFB'), '应包含反重力同款灰底与外框渲染样式');
 assert.ok(clientCode.includes('data-ncm-play-btn="play"') && clientCode.includes('data-ncm-play-btn="stop"'), '应包含播放/暂停发送键样式');
-assert.ok(clientCode.includes('ncm-bar-wave') && clientCode.includes('data-ncm-streaming="1"'), '应包含流式音浪流光与黑胶加速规则');
+assert.ok(!clientCode.includes('ncm-top-accent-bar') && clientCode.includes('data-ncm-streaming="1"'), '已彻底移除顶部装饰红条，保留流式频谱与黑胶加速规则');
 assert.ok(clientCode.includes('width: 520px') && clientCode.includes('max-width: min(100%, calc(100vw - 24px))'), '底栏胶囊与弹卡应固定 520px 等宽，防止 token 数值变化导致宽度抖动与错位');
 assert.ok(clientCode.includes('border-radius: 0 0 14px 14px') && clientCode.includes('justify-content: center') && clientCode.includes(':focus-within) .ncm-capsule-pill'), '底栏胶囊应保持紧凑居中并在聚焦输入时同步变红，42 根频谱条居中发散');
 assert.ok(clientCode.includes('%23D4A673'), '折叠态工作区图标应采用与 icon.svg 同款的竖向牛皮纸袋黑胶样式');
@@ -1323,7 +1323,7 @@ assert.ok(!existsSync(join(root, 'dsh-theme-netease-red-0.1.16.tgz')), '根目�
 	assert.ok(releaseWf.indexOf('NODE_AUTH_TOKEN') < releaseWf.indexOf('steps:'), 'v0.1.17 P0-1: NODE_AUTH_TOKEN 必须定义在 job 级 env 中，否则 step.if 永远为 false');
 	assert.ok(readme.includes('ncm-red-fold-v2.json') && !readme.includes('ncm-red-fold-v1.json'), 'v0.1.17 P1: README 缓存文件名应与代码一致（ncm-red-fold-v2.json）');
 	assert.ok(!darkHtmlBlock[0].includes('--dsw-alias-bg-layer-1'), 'v0.1.17: html[data-ncm-theme="dark"] 不应保留被 body inline style 压制的 --dsw-alias-* 变量');
-	assert.ok(clientCode.includes('html[data-ncm-theme="dark"] [data-composer-card]') && clientCode.includes('0 0 0 5px #16161B'), 'v0.1.17 P2: 手动 dark 模式必须覆盖输入框与胶囊的深色 box-shadow 光环');
+	assert.ok(clientCode.includes('html[data-ncm-theme="dark"] [data-composer-card]') && clientCode.includes('0 0 0 5px #1D1B21'), 'v0.1.17 P2: 手动 dark 模式必须覆盖输入框与胶囊的深色 box-shadow 光环');
 	// v0.1.17 零闪烁与消除双层重影专项测试：同步拦截 nodeValue / data / textContent / setAttribute，卸载后完整还原
 	{
 		class FakeNode {
@@ -1680,6 +1680,22 @@ assert.ok(!existsSync(join(root, 'dsh-theme-netease-red-0.1.16.tgz')), '根目�
 		}
 	}
 
+}
+
+// =========================================================================
+// v0.1.22 专项断言：24h 昼夜律动固定基线 + hourlySlices/sessionScopes 筛选联动 + 船板风格悬停浮卡 + 2x2 KPI 宫格
+// =========================================================================
+{
+	assert.ok(Array.isArray(res1.json.hourlySlices) && res1.json.hourlySlices.length > 0, 'v0.1.22: /stats 必须返回 hourlySlices 以支持按时间窗/日期/模型联动刷新 24h 昼夜律动');
+	assert.ok(Array.isArray(res1.json.sessionScopes) && res1.json.sessionScopes.length > 0, 'v0.1.22: /stats 必须返回 sessionScopes 以支持专辑收录范围随筛选联动');
+	assert.ok(clientCode.includes("height: '68px'") && clientCode.includes("height: '16px'"), 'v0.1.22: 24h 昼夜律动柱子必须使用固定高度轨道与固定高度刻度标签，彻底消除基线错位悬空');
+	assert.ok(clientCode.includes('repeat(2, minmax(0, 1fr))'), 'v0.1.22: KPI 卡片应采用 2x2 均衡四宫格排版');
+	assert.ok(clientCode.includes('kpiFormulaTitle') && clientCode.includes('hoverBreakdownSub'), 'v0.1.22: 必须包含船板同款鼠标悬停公式与构成浮卡');
+	assert.ok(clientCode.includes('hoveredRectEl') && clientCode.includes("overflow: 'visible'"), 'v0.1.22: 热力图悬停方块必须放大突出并置顶渲染');
+	for (const key of ['kpiFormulaTitle', 'kpiFormulaWeighted', 'kpiFormulaDesc', 'kpiHitFormulaTitle', 'kpiHitFormulaEq', 'hoverBreakdownSub', 'hoverSharePlays']) {
+		assert.ok(zhDict[key] && enDict[key], `v0.1.22: 双语字典缺少 ${key}`);
+		assert.ok(!/[\u4e00-\u9fa5]/.test(enDict[key]), `v0.1.22: LOCALE_EN.${key} 不得包含硬编码中文`);
+	}
 }
 
 // 自动在子进程中以 TZ=America/New_York 复测 DST，确保 UTC 环境下 npm test 同样覆盖夏令时

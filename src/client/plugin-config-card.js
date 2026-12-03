@@ -146,7 +146,7 @@ function PluginBundleConfigCardInner(props) {
 					t('cfgUpdateRowLabel'),
 					upd && upd.hasUpdate
 						? react.createElement('span', { style: { padding: '1px 7px', borderRadius: '999px', background: 'rgba(236,65,65,0.14)', color: '#EC4141', fontSize: '11px' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
-						: (upd && !upd.error ? react.createElement('span', { style: { color: '#22A06B', fontSize: '11.5px', fontWeight: '500' } }, '✓ v' + upd.currentVersion + ' ' + t('latestLabel')) : null)
+						: (upd && !upd.error ? react.createElement('span', { style: { color: 'var(--ncm-gold, #C67D1A)', fontSize: '11.5px', fontWeight: '500' } }, '✓ v' + upd.currentVersion + ' ' + t('latestLabel')) : null)
 				),
 				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginTop: '2px' } },
 					upd && upd.hasUpdate ? upd.tgzUrl : 'GitHub Releases · fsk2142/dsh-theme-netease-red'

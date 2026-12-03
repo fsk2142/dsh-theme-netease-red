@@ -74,8 +74,18 @@ var S = {
 	btnRed: { font: 'inherit', cursor: 'pointer', border: '1px solid #EC4141', background: '#EC4141', color: '#FFFFFF', borderRadius: '8px', padding: '5px 10px', fontSize: '12px', fontWeight: '600' },
 	filterBar: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '8px', padding: '8px 12px', borderRadius: '10px', border: '1px solid var(--dsw-alias-border-l2)', background: 'var(--dsw-alias-bg-layer-2)', fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)', marginBottom: '14px' },
 	filterChip: { display: 'inline-flex', alignItems: 'center', gap: '5px', padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.12)', color: '#EC4141', fontWeight: '600', fontSize: '11.5px', cursor: 'pointer', border: 'none' },
-	kpiGrid: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px', marginBottom: '14px' },
-	kpiCard: { border: '1px solid var(--dsw-alias-border-l2)', borderRadius: '11px', padding: '13px 15px', background: 'var(--dsw-alias-card-fill)' },
+	kpiGrid: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '10px', marginBottom: '14px' },
+	kpiCard: { position: 'relative', border: '1px solid var(--dsw-alias-border-l2)', borderRadius: '11px', padding: '13px 15px', background: 'var(--dsw-alias-card-fill)' },
+	hoverTip: {
+		position: 'absolute', zIndex: 90, pointerEvents: 'none',
+		padding: '10px 13px', borderRadius: '11px',
+		border: '1px solid rgba(236,65,65,0.28)',
+		background: 'var(--dsw-alias-bg-overlay, #FFFFFF)',
+		boxShadow: '0 10px 28px rgba(0,0,0,0.16)',
+		color: 'var(--dsw-alias-label-primary)',
+		fontSize: '12px', lineHeight: '1.5', minWidth: '210px', maxWidth: '300px',
+		fontVariantNumeric: 'tabular-nums'
+	},
 	kpiLabel: { fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)', marginBottom: '6px' },
 	kpiVal: { fontSize: '24px', fontWeight: '700', lineHeight: '1.2', fontVariantNumeric: 'tabular-nums', color: 'var(--dsw-alias-label-primary)', marginBottom: '6px' },
 	kpiSub: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', lineHeight: '1.45', fontVariantNumeric: 'tabular-nums' },
@@ -143,6 +153,23 @@ function GearSvg() {
 	return react.createElement('svg', { width: '14', height: '14', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: '2', strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' } },
 		react.createElement('circle', { cx: '12', cy: '12', r: '3' }),
 		react.createElement('path', { d: 'M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z' })
+	);
+}
+
+function UpArrowSvg() {
+	return react.createElement('svg', { width: '14', height: '14', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', strokeWidth: '2', strokeLinecap: 'round', strokeLinejoin: 'round', style: { display: 'block' } },
+		react.createElement('path', { d: 'M12 4L5.5 11.5H9.5V20H14.5V11.5H18.5L12 4Z' })
+	);
+}
+
+function SpinnerCircleSvg() {
+	return react.createElement('svg', {
+		width: '14', height: '14', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+		strokeWidth: '2.2', strokeLinecap: 'round',
+		className: 'ncm-vinyl-spin',
+		style: { display: 'block', animationDuration: '0.85s' }
+	},
+		react.createElement('path', { d: 'M21 12a9 9 0 1 1-3.2-6.9' })
 	);
 }
 
@@ -364,15 +391,19 @@ function HeatmapGrid(props) {
 	var svgH = padT + 7 * step + 4;
 
 	var rects = [];
+	var hoveredRectEl = null;
 	for (var wc = 0; wc < weeks.length; wc++) {
 		for (var r = 0; r < 7; r++) {
 			var item = weeks[wc][r];
 			if (!item) continue;
 			var isSel = selectedDate === item.date;
+			var isHov = Boolean(hovered && hovered.date === item.date);
+			var rx0 = padL + wc * step;
+			var ry0 = padT + r * step;
 			rects.push(react.createElement('rect', {
 				key: item.date,
-				x: padL + wc * step,
-				y: padT + r * step,
+				x: rx0,
+				y: ry0,
 				width: cell,
 				height: cell,
 				rx: 3,
@@ -385,12 +416,42 @@ function HeatmapGrid(props) {
 				onMouseLeave: function () { setHovered(null); },
 				onClick: (function (dStr) { return function () { onSelectDate(selectedDate === dStr ? '' : dStr); }; })(item.date)
 			}));
+			if (isHov) {
+				hoveredRectEl = react.createElement('rect', {
+					key: 'hov-' + item.date,
+					x: rx0 - 2,
+					y: ry0 - 2,
+					width: cell + 4,
+					height: cell + 4,
+					rx: 4,
+					fill: levelColor(item.val),
+					stroke: 'var(--dsw-alias-label-primary, #1F1F26)',
+					strokeWidth: 1.6,
+					opacity: 1,
+					style: { pointerEvents: 'none', filter: 'drop-shadow(0 2px 5px rgba(0,0,0,0.28))' }
+				});
+			}
 		}
 	}
+	if (hoveredRectEl) rects.push(hoveredRectEl);
 
-	return react.createElement('div', null,
-		react.createElement('div', { style: { overflowX: 'auto', paddingBottom: '4px' } },
-			react.createElement('svg', { width: svgW, height: svgH, viewBox: '0 0 ' + svgW + ' ' + svgH, style: { display: 'block', maxWidth: '100%', height: 'auto' } },
+	return react.createElement('div', { style: { position: 'relative' } },
+		hovered ? react.createElement('div', {
+			className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, { right: '0px', top: '-6px', transform: 'translateY(-100%)' })
+		},
+			react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px', display: 'flex', justifyContent: 'space-between', gap: '12px' } },
+				react.createElement('span', null, hovered.date),
+				react.createElement('span', { style: { color: '#EC4141' } }, fmtMetric(hovered.val, metric))
+			),
+			react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--ncm-gold, #C67D1A)', fontWeight: '600', marginBottom: '2px' } },
+				fmtTpl(t('hoverBreakdownSub'), { unc: fmtTok(hovered.uncachedInputTokens), cr: fmtTok(hovered.cacheReadTokens), out: fmtTok(hovered.outputTokens) })
+			),
+			react.createElement('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } },
+				fmtTpl(t('modelPlays'), { n: fmtInt(hovered.requests) })
+			)
+		) : null,
+		react.createElement('div', { style: { overflowX: 'auto', padding: '4px 4px 6px' } },
+			react.createElement('svg', { width: svgW, height: svgH, viewBox: '0 0 ' + svgW + ' ' + svgH, style: { display: 'block', maxWidth: '100%', height: 'auto', overflow: 'visible' } },
 				monthLabels.map(function (ml) {
 					return react.createElement('text', { key: ml.col, x: padL + ml.col * step, y: 12, fontSize: '10.5', fill: 'var(--dsw-alias-label-tertiary)' }, ml.label);
 				}),
@@ -424,45 +485,85 @@ function Trend14Chart(props) {
 	var hoverIdx = hoverState[0];
 	var setHoverIdx = hoverState[1];
 
+	// 网易云黑胶红金双模式图表色（全部通过 dual() 令牌自动适配浅/暗模式，均达 WCAG 3:1+）
+	var COL_CACHE = 'var(--ncm-chart-cache, #E03A3A)';
+	var COL_CACHE_HOV = '#EC4141';
+	var COL_UNC = 'var(--ncm-chart-uncached, #8B1A2B)';
+	var COL_OUT = 'var(--ncm-chart-output, #B56A10)';
+
 	var maxV = 1;
 	for (var i = 0; i < daily.length; i++) {
 		if (daily[i].totalTokens > maxV) maxV = daily[i].totalTokens;
 	}
-	var W = 680, H = 136, padL = 42, padR = 10, padT = 10, padB = 24;
+	var W = 680, H = 140, padL = 42, padR = 10, padT = 12, padB = 24;
 	var plotW = W - padL - padR, plotH = H - padT - padB;
 	var barStep = daily.length > 0 ? plotW / daily.length : plotW;
-	var barW = Math.max(10, Math.min(26, barStep * 0.58));
+	var barW = Math.max(12, Math.min(26, barStep * 0.56));
+	var hovItem = (hoverIdx >= 0 && daily[hoverIdx]) ? daily[hoverIdx] : null;
+	var hovIn = hovItem ? (hovItem.uncachedInputTokens + hovItem.cacheReadTokens) : 0;
+	var hovHit = hovIn > 0 ? ((hovItem.cacheReadTokens / hovIn) * 100).toFixed(2) : '0.00';
 
-	return react.createElement('div', null,
-		react.createElement('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginBottom: '6px' } },
-			react.createElement('span', null, t('trendLegend')),
-			react.createElement('span', null, hoverIdx >= 0 && daily[hoverIdx] ? daily[hoverIdx].date + ' · ' + fmtTok(daily[hoverIdx].totalTokens) : 'Peak: ' + fmtTok(maxV))
+	var mkLegendItem = function (color, label) {
+		return react.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '5px' } },
+			react.createElement('span', { style: { display: 'inline-block', width: '9px', height: '9px', borderRadius: '2px', background: color } }),
+			react.createElement('span', null, label)
+		);
+	};
+
+	return react.createElement('div', { style: { position: 'relative' } },
+		react.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: '8px', fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)', marginBottom: '6px' } },
+			react.createElement('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' } },
+				mkLegendItem(COL_CACHE_HOV, t('legendCache')),
+				mkLegendItem(COL_UNC, t('legendUncached')),
+				mkLegendItem(COL_OUT, t('legendOutput'))
+			),
+			react.createElement('span', { style: { fontVariantNumeric: 'tabular-nums' } }, hovItem ? (hovItem.date + ' · ' + fmtTok(hovItem.totalTokens)) : ('Peak: ' + fmtTok(maxV)))
 		),
-		react.createElement('svg', { viewBox: '0 0 ' + W + ' ' + H, style: { width: '100%', height: 'auto', display: 'block' } },
+		hovItem ? react.createElement('div', {
+			className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, hoverIdx >= 7 ? { left: '46px', top: '26px' } : { right: '10px', top: '26px' })
+		},
+			react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px', display: 'flex', justifyContent: 'space-between', gap: '12px' } },
+				react.createElement('span', null, hovItem.date),
+				react.createElement('span', { style: { color: '#EC4141' } }, fmtTok(hovItem.totalTokens) + ' tok')
+			),
+			react.createElement('div', { style: { fontSize: '11.5px', color: '#EC4141', fontWeight: '600', marginBottom: '2px' } },
+				fmtTpl(t('hoverBreakdownSub'), { unc: fmtTok(hovItem.uncachedInputTokens), cr: fmtTok(hovItem.cacheReadTokens), out: fmtTok(hovItem.outputTokens) })
+			),
+			react.createElement('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } },
+				fmtTpl(t('modelPlays'), { n: fmtInt(hovItem.requests) }) + ' · ' + t('kpiHitRate') + ' ' + hovHit + '%'
+			)
+		) : null,
+		react.createElement('svg', { viewBox: '0 0 ' + W + ' ' + H, style: { width: '100%', height: 'auto', display: 'block', overflow: 'visible' } },
 			react.createElement('line', { x1: padL, y1: padT, x2: W - padR, y2: padT, stroke: 'var(--dsw-alias-border-l1)', strokeDasharray: '3 3' }),
 			react.createElement('line', { x1: padL, y1: padT + plotH, x2: W - padR, y2: padT + plotH, stroke: 'var(--dsw-alias-border-l2)' }),
 			react.createElement('text', { x: padL - 6, y: padT + 4, textAnchor: 'end', fontSize: '10', fill: 'var(--dsw-alias-label-tertiary)' }, fmtTok(maxV)),
 			react.createElement('text', { x: padL - 6, y: padT + plotH + 3, textAnchor: 'end', fontSize: '10', fill: 'var(--dsw-alias-label-tertiary)' }, '0'),
 			daily.map(function (d, idx) {
-				var x = padL + idx * barStep + (barStep - barW) / 2;
+				var isHov = idx === hoverIdx;
+				var isSel = props.selectedDate === d.date;
+				var curW = isHov ? (barW + 6) : barW;
+				var x = padL + idx * barStep + (barStep - curW) / 2;
+				var hitX = padL + idx * barStep;
 				var hOut = (d.outputTokens / maxV) * plotH;
 				var hCache = (d.cacheReadTokens / maxV) * plotH;
 				var hUnc = (d.uncachedInputTokens / maxV) * plotH;
 				var yOut = padT + plotH - hOut;
 				var yCache = yOut - hCache;
 				var yUnc = yCache - hUnc;
+				var dimOthers = hoverIdx >= 0 && !isHov;
 				return react.createElement('g', {
 					key: d.date,
 					onMouseEnter: function () { setHoverIdx(idx); },
 					onMouseLeave: function () { setHoverIdx(-1); },
-					onClick: function () { props.onSelectDate(props.selectedDate === d.date ? '' : d.date); },
-					style: { cursor: 'pointer' }
+					onClick: function () { props.onSelectDate(isSel ? '' : d.date); },
+					style: { cursor: 'pointer', opacity: dimOthers ? 0.48 : 1, transition: 'opacity 0.14s ease', filter: isHov ? 'drop-shadow(0 3px 6px rgba(236,65,65,0.32))' : 'none' }
 				},
-					hOut > 0 ? react.createElement('rect', { x: x, y: yOut, width: barW, height: Math.max(1, hOut), fill: '#F59E0B', rx: 2 }) : null,
-					hCache > 0 ? react.createElement('rect', { x: x, y: yCache, width: barW, height: Math.max(1, hCache), fill: '#22A06B', rx: 2 }) : null,
-					hUnc > 0 ? react.createElement('rect', { x: x, y: yUnc, width: barW, height: Math.max(1, hUnc), fill: '#EC4141', rx: 2 }) : null,
-					idx % 2 === 0 || idx === daily.length - 1
-						? react.createElement('text', { x: x + barW / 2, y: H - 6, textAnchor: 'middle', fontSize: '10', fill: 'var(--dsw-alias-label-tertiary)' }, d.date.slice(5))
+					react.createElement('rect', { x: hitX, y: padT, width: barStep, height: plotH + padB, fill: 'transparent' }),
+					hOut > 0 ? react.createElement('rect', { x: x, y: yOut, width: curW, height: Math.max(1.5, hOut), fill: COL_OUT, rx: 2, style: { transition: 'all 0.14s ease' } }) : null,
+					hCache > 0 ? react.createElement('rect', { x: x, y: yCache, width: curW, height: Math.max(1.5, hCache), fill: (isHov || isSel) ? COL_CACHE_HOV : COL_CACHE, rx: 2, style: { transition: 'all 0.14s ease' } }) : null,
+					hUnc > 0 ? react.createElement('rect', { x: x, y: yUnc, width: curW, height: Math.max(1.5, hUnc), fill: COL_UNC, rx: 2, style: { transition: 'all 0.14s ease' } }) : null,
+					(idx % 2 === 0 || idx === daily.length - 1 || isHov || isSel)
+						? react.createElement('text', { x: hitX + barStep / 2, y: H - 6, textAnchor: 'middle', fontSize: '10', fontWeight: (isHov || isSel) ? '700' : '400', fill: (isHov || isSel) ? '#EC4141' : 'var(--dsw-alias-label-tertiary)' }, d.date.slice(5))
 						: null
 				);
 			})
@@ -486,23 +587,48 @@ function openPluginSettingsPage() {
 				break;
 			}
 		}
-		if (clicked) {
-			setTimeout(function () {
-				try {
-					var items = document.querySelectorAll('button, [role="button"], a, [class*="_card"], [class*="_row"]');
-					for (var j = 0; j < items.length; j++) {
-						var it = items[j];
-						if (!it) continue;
-						var tx = String(it.textContent || '');
-						if (tx.indexOf('dsh-theme-netease-red') >= 0 && tx.length < 260) {
-							if (typeof it.scrollIntoView === 'function') it.scrollIntoView({ behavior: 'smooth', block: 'center' });
-							if (typeof it.click === 'function') it.click();
-							break;
+		if (!clicked) return;
+		var attempts = 0;
+		var tryOpenDetail = function () {
+			attempts += 1;
+			try {
+				var rootScope = (typeof document.querySelector === 'function' && (document.querySelector('main') || document.querySelector('[class*="_main"]'))) || document;
+				var items = rootScope.querySelectorAll('a, button, [role="button"], [role="listitem"], li, [class*="_card"], [class*="_row"], [class*="_item"], [data-bundle-id], [data-plugin-id]');
+				var best = null;
+				var bestLen = Infinity;
+				for (var j = 0; j < items.length; j++) {
+					var it = items[j];
+					if (!it || typeof it.click !== 'function') continue;
+					if (typeof it.closest === 'function' && (it.closest('aside') || it.closest('nav') || it.closest('[data-row-key^="session:"]'))) continue;
+					if (it.getAttribute && (it.getAttribute('role') === 'switch' || it.getAttribute('type') === 'checkbox')) continue;
+					var bid = it.getAttribute ? String(it.getAttribute('data-bundle-id') || it.getAttribute('data-plugin-id') || '') : '';
+					var tx = String(it.textContent || '');
+					if (bid === PLUGIN_ID || (tx.indexOf(PLUGIN_ID) >= 0 && tx.length < 1200)) {
+						if (tx.length < bestLen) {
+							best = it;
+							bestLen = tx.length;
 						}
 					}
-				} catch (_) {}
-			}, 220);
-		}
+				}
+				if (best) {
+					var clickTarget = best;
+					if (typeof best.querySelector === 'function') {
+						var subAction = best.querySelector('a, button:not([role="switch"])');
+						if (subAction && typeof subAction.click === 'function') {
+							var sTxt = String(subAction.textContent || '').trim();
+							if (!/卸载|禁用|删除|remove|uninstall|disable/i.test(sTxt)) {
+								clickTarget = subAction;
+							}
+						}
+					}
+					if (typeof clickTarget.scrollIntoView === 'function') clickTarget.scrollIntoView({ behavior: 'smooth', block: 'center' });
+					clickTarget.click();
+					return;
+				}
+			} catch (_) {}
+			if (attempts < 12) setTimeout(tryOpenDetail, 120);
+		};
+		setTimeout(tryOpenDetail, 120);
 	} catch (_) {}
 }
 
@@ -554,9 +680,15 @@ function NetEaseStatsSectionInner(props) {
 	var updBusyState = react.useState(false);
 	var updBusy = updBusyState[0];
 	var setUpdBusy = updBusyState[1];
-	var helpState = react.useState(false);
-	var showHelp = helpState[0];
-	var setShowHelp = helpState[1];
+	var kpiTipState = react.useState('');
+	var kpiTip = kpiTipState[0];
+	var setKpiTip = kpiTipState[1];
+	var hoverHourState = react.useState(-1);
+	var hoverHour = hoverHourState[0];
+	var setHoverHour = hoverHourState[1];
+	var hoverModelState = react.useState('');
+	var hoverModel = hoverModelState[0];
+	var setHoverModel = hoverModelState[1];
 
 	var runUpdateCheck = function (force) {
 		if (typeof fetch !== 'function') return;
@@ -660,35 +792,22 @@ function NetEaseStatsSectionInner(props) {
 				headerStreak > 0 ? react.createElement('span', { style: { fontSize: '11.5px', padding: '2px 10px', borderRadius: '999px', background: 'rgba(236,65,65,0.12)', color: '#EC4141', fontWeight: '600', fontVariantNumeric: 'tabular-nums' } }, fmtTpl(t('streakBadge'), { n: headerStreak })) : null
 			),
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px', position: 'relative' } },
-				react.createElement('div', {
-					style: { position: 'relative', display: 'inline-flex' },
-					onMouseEnter: function () { setShowHelp(true); },
-					onMouseLeave: function () { setShowHelp(false); }
-				},
-					react.createElement('button', {
-						type: 'button',
-						'aria-label': t('glossaryBtnTitle'),
-						title: t('glossaryBtnTitle'),
-						style: Object.assign({}, iconBtnStyle, showHelp ? { borderColor: '#EC4141', color: '#EC4141', background: 'rgba(236,65,65,0.08)' } : null),
-						onClick: function () { setShowHelp(function (v) { return !v; }); }
-					}, '?'),
-					showHelp ? react.createElement('div', {
-						style: {
-							position: 'absolute', right: 0, top: 'calc(100% + 8px)', zIndex: 80, width: '340px', maxWidth: 'calc(100vw - 32px)',
-							padding: '12px 14px', borderRadius: '12px', border: '1px solid rgba(236,65,65,0.28)',
-							background: 'var(--dsw-alias-bg-overlay, #FFFFFF)', boxShadow: '0 12px 28px rgba(0,0,0,0.14)',
-							fontSize: '12px', lineHeight: '1.55', color: 'var(--dsw-alias-label-primary)'
-						}
-					},
-						react.createElement('div', { style: { fontWeight: '700', color: '#EC4141', marginBottom: '8px', fontSize: '12.5px' } }, '♪ ' + t('glossaryTitle')),
-						GLOSSARY_KEYS.map(function (pair) {
-							return react.createElement('div', { key: pair[0], style: { display: 'flex', justifyContent: 'space-between', gap: '10px', marginBottom: '5px' } },
-								react.createElement('strong', { style: { whiteSpace: 'nowrap', color: 'var(--dsw-alias-label-primary)' } }, t(pair[0])),
-								react.createElement('span', { style: { textAlign: 'right', color: 'var(--dsw-alias-label-tertiary)' } }, t(pair[1]))
-							);
-						})
-					) : null
-				),
+				(upd && upd.hasUpdate) ? react.createElement('span', {
+					onClick: openPluginSettingsPage,
+					style: { fontSize: '11.5px', fontWeight: '600', color: '#EC4141', cursor: 'pointer', whiteSpace: 'nowrap' }
+				}, t('newVersionLabel') + ' v' + upd.latestVersion) : null,
+				react.createElement('button', {
+					type: 'button',
+					disabled: updBusy,
+					'aria-label': (upd && upd.hasUpdate) ? (t('newVersionLabel') + ' v' + upd.latestVersion) : t('checkUpdateNow'),
+					title: updBusy ? t('checkingUpdate') : ((upd && upd.hasUpdate) ? (t('newVersionLabel') + ' v' + upd.latestVersion) : t('checkUpdateNow')),
+					className: 'ncm-btn-interactive' + ((upd && upd.hasUpdate && !updBusy) ? ' ncm-update-arrow-hot' : ''),
+					style: Object.assign({}, iconBtnStyle, (upd && upd.hasUpdate) ? { borderColor: '#EC4141', color: '#EC4141', background: 'rgba(236,65,65,0.10)' } : null),
+					onClick: function () {
+						if (upd && upd.hasUpdate) openPluginSettingsPage();
+						else runUpdateCheck(true);
+					}
+				}, updBusy ? react.createElement(SpinnerCircleSvg) : react.createElement(UpArrowSvg)),
 				react.createElement('button', {
 					type: 'button',
 					'aria-label': t('gearBtnTitle'),
@@ -830,6 +949,85 @@ function NetEaseStatsSectionInner(props) {
 	var maxGroupVal = groupRows.length > 0 ? Math.max(1, groupRows[0].val) : 1;
 	var mainLabelKey = metric === 'total' ? 'kpiMainTotal' : metric === 'net' ? 'kpiMainNet' : metric === 'calls' ? 'kpiMainCalls' : 'kpiMainWeighted';
 
+	// 专辑收录范围随当前时间窗 / 日期 / 曲目筛选实时联动去重统计
+	var scopeMainCount = meta.mainSessionCount;
+	var scopeSubCount = meta.subagentSessionCount;
+	var scopeTotalCount = meta.attributedSessions;
+	if (Array.isArray(data.sessionScopes) && data.sessionScopes.length > 0) {
+		scopeMainCount = 0;
+		scopeSubCount = 0;
+		for (var sci = 0; sci < data.sessionScopes.length; sci++) {
+			var sc = data.sessionScopes[sci];
+			if (!sc || !Array.isArray(sc.combos)) continue;
+			var comboHit = false;
+			for (var sdi = 0; sdi < sc.combos.length; sdi++) {
+				var parts = String(sc.combos[sdi]).split('|');
+				var dKey = parts[0] || '';
+				var mKey = parts[1] || '';
+				var pKey = parts[2] || '';
+				if (!inWindow(dKey)) continue;
+				if (selDate && dKey !== selDate) continue;
+				if (selModel && mKey !== selModel && pKey !== selModel) continue;
+				comboHit = true;
+				break;
+			}
+			if (!comboHit) continue;
+			if (sc.isSubagent) scopeSubCount += 1;
+			else scopeMainCount += 1;
+		}
+		scopeTotalCount = scopeMainCount + scopeSubCount;
+	}
+
+	// 24 小时昼夜律动：基于 hourlySlices 按当前时间窗 / 日期 / 曲目 / 指标实时重算
+	var hBuckets = [];
+	for (var hbi = 0; hbi < 24; hbi++) {
+		hBuckets.push({ hour: hbi, uncached: 0, cacheRead: 0, cacheWrite: 0, output: 0, requests: 0, val: 0, total: 0 });
+	}
+	var hasHourlySlices = Array.isArray(data.hourlySlices) && data.hourlySlices.length > 0;
+	if (hasHourlySlices) {
+		for (var hsi = 0; hsi < data.hourlySlices.length; hsi++) {
+			var hsl = data.hourlySlices[hsi];
+			if (!hsl || !inWindow(hsl.date)) continue;
+			if (selDate && hsl.date !== selDate) continue;
+			if (selModel && hsl.model !== selModel && hsl.provider !== selModel) continue;
+			var hh = hsl.hour;
+			if (hh < 0 || hh >= 24) continue;
+			var hb = hBuckets[hh];
+			hb.uncached += hsl.uncached || 0;
+			hb.cacheRead += hsl.cacheRead || 0;
+			hb.cacheWrite += hsl.cacheWrite || 0;
+			hb.output += hsl.output || 0;
+			hb.requests += hsl.requests || 0;
+		}
+	} else if (data && data.hourly && Array.isArray(data.hourly.tokens)) {
+		for (var hfi = 0; hfi < 24; hfi++) {
+			hBuckets[hfi].total = Number(data.hourly.tokens[hfi]) || 0;
+			hBuckets[hfi].requests = (Array.isArray(data.hourly.requests) ? Number(data.hourly.requests[hfi]) : 0) || 0;
+		}
+	}
+	var hPeakHour = -1;
+	var hPeakVal = 0;
+	var hTotalVal = 0;
+	var hNightVal = 0;
+	var hTokensArr = [];
+	for (var hci = 0; hci < 24; hci++) {
+		var bItem = hBuckets[hci];
+		if (hasHourlySlices) {
+			bItem.total = bItem.uncached + bItem.cacheRead + bItem.cacheWrite + bItem.output;
+			bItem.val = metricValue(bItem, metric);
+		} else {
+			bItem.val = metric === 'calls' ? bItem.requests : bItem.total;
+		}
+		hTokensArr.push(bItem.val);
+		hTotalVal += bItem.val;
+		if (hci >= 22 || hci <= 4) hNightVal += bItem.val;
+		if (bItem.val > hPeakVal) {
+			hPeakVal = bItem.val;
+			hPeakHour = hci;
+		}
+	}
+	var hNightSharePct = hTotalVal > 0 ? Math.round((hNightVal / hTotalVal) * 100) : 0;
+
 	var ctrlBar = react.createElement('div', { style: S.ctrlRow },
 		react.createElement('div', { style: S.segBox },
 			[['weighted', t('mWeighted')], ['total', t('mTotal')], ['net', t('mNet')], ['calls', t('mCalls')]].map(function (p) {
@@ -838,7 +1036,27 @@ function NetEaseStatsSectionInner(props) {
 		),
 		react.createElement('div', { style: S.segBox },
 			[['today', t('wToday')], ['7d', t('w7d')], ['30d', t('w30d')], ['90d', t('w90d')], ['6m', t('wHalfYear')], ['1y', t('wYear')]].map(function (p) {
-				return react.createElement('button', { key: p[0], style: S.segItem(winId === p[0]), onClick: function () { setWinId(p[0]); } }, p[1]);
+				return react.createElement('button', {
+					key: p[0],
+					style: S.segItem(winId === p[0]),
+					onClick: function () {
+						var nextWin = p[0];
+						setWinId(nextWin);
+						if (selDate) {
+							var nextDaily = nextWin === '1y' ? daily365 : daily182;
+							var nextDays = winDaysMap[nextWin] || 182;
+							var nextStart = Math.max(0, nextDaily.length - nextDays);
+							var kept = false;
+							if (nextWin === 'today') kept = selDate === todayKey;
+							else {
+								for (var ni = nextStart; ni < nextDaily.length; ni++) {
+									if (nextDaily[ni].date === selDate) { kept = true; break; }
+								}
+							}
+							if (!kept) setSelDate('');
+						}
+					}
+				}, p[1]);
 			})
 		),
 		react.createElement('button', { style: S.btn, onClick: function () { sharedEtag = ''; setTick(function (k) { return k + 1; }); } }, t('refresh')),
@@ -846,7 +1064,6 @@ function NetEaseStatsSectionInner(props) {
 		react.createElement('button', {
 			style: S.btnRed,
 			onClick: function () {
-				var hInfo = (data && data.hourly) || {};
 				downloadVinylReportCard({
 					t: t,
 					version: (data && data.version) || PLUGIN_VERSION,
@@ -857,9 +1074,9 @@ function NetEaseStatsSectionInner(props) {
 					activeDays: activeDaysCount,
 					streak: headerStreak,
 					calls: totReq,
-					peakHour: typeof hInfo.peakHour === 'number' ? hInfo.peakHour : -1,
-					nightSharePct: typeof hInfo.nightSharePct === 'number' ? hInfo.nightSharePct : 0,
-					hourlyTokens: Array.isArray(hInfo.tokens) ? hInfo.tokens : []
+					peakHour: hPeakHour,
+					nightSharePct: hNightSharePct,
+					hourlyTokens: hTokensArr
 				});
 			}
 		}, '♪ ' + t('exportReportCard'))
@@ -874,26 +1091,61 @@ function NetEaseStatsSectionInner(props) {
 		hasFilter ? react.createElement('button', { style: { marginLeft: 'auto', border: 'none', background: 'transparent', color: '#EC4141', cursor: 'pointer', fontSize: '12px' }, onClick: function () { setSelDate(''); setSelModel(''); } }, t('clearFilter')) : null
 	);
 
+	var mainFormulaKey = metric === 'total' ? 'kpiFormulaTotal' : metric === 'net' ? 'kpiFormulaNet' : metric === 'calls' ? 'kpiFormulaCalls' : 'kpiFormulaWeighted';
+	var miniHelpStyle = {
+		display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+		width: '17px', height: '17px', borderRadius: '50%',
+		border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent',
+		color: 'var(--dsw-alias-label-tertiary)', fontSize: '10.5px', fontWeight: '700', cursor: 'help', padding: 0
+	};
 	var kpiCards = react.createElement('div', { style: S.kpiGrid },
-		react.createElement('div', { style: S.kpiCard },
-			react.createElement('div', { style: S.kpiLabel }, t(mainLabelKey)),
+		react.createElement('div', { className: 'ncm-kpi-card', style: S.kpiCard },
+			react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' } },
+				react.createElement('div', { style: Object.assign({}, S.kpiLabel, { marginBottom: 0 }) }, t(mainLabelKey)),
+				react.createElement('span', {
+					style: Object.assign({}, miniHelpStyle, kpiTip === 'main' ? { borderColor: '#EC4141', color: '#EC4141' } : null),
+					onMouseEnter: function () { setKpiTip('main'); },
+					onMouseLeave: function () { setKpiTip(''); }
+				}, '?')
+			),
+			kpiTip === 'main' ? react.createElement('div', {
+				className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, { right: '10px', top: '34px', width: '280px' })
+			},
+				react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px' } }, t('kpiFormulaTitle')),
+				react.createElement('div', { style: { color: 'var(--ncm-gold, #C67D1A)', fontWeight: '600', marginBottom: '5px' } }, t(mainFormulaKey)),
+				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)' } }, t('kpiFormulaDesc'))
+			) : null,
 			react.createElement('div', { style: S.kpiVal }, fmtMetric(mainVal, metric)),
 			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiMainSub'), { unc: fmtTok(totUnc), cr: fmtTok(totCR), out: fmtTok(totOut) }))
 		),
-		react.createElement('div', { style: S.kpiCard },
-			react.createElement('div', { style: S.kpiLabel }, t('kpiHitRate')),
-			react.createElement('div', { style: Object.assign({}, S.kpiVal, { color: '#22A06B' }) }, avgHitRate.toFixed(2) + '%'),
+		react.createElement('div', { className: 'ncm-kpi-card', style: S.kpiCard },
+			react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' } },
+				react.createElement('div', { style: Object.assign({}, S.kpiLabel, { marginBottom: 0 }) }, t('kpiHitRate')),
+				react.createElement('span', {
+					style: Object.assign({}, miniHelpStyle, kpiTip === 'hit' ? { borderColor: 'var(--ncm-gold, #C67D1A)', color: 'var(--ncm-gold, #C67D1A)' } : null),
+					onMouseEnter: function () { setKpiTip('hit'); },
+					onMouseLeave: function () { setKpiTip(''); }
+				}, '?')
+			),
+			kpiTip === 'hit' ? react.createElement('div', {
+				className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, { right: '10px', top: '34px', width: '270px' })
+			},
+				react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px' } }, t('kpiHitFormulaTitle')),
+				react.createElement('div', { style: { color: 'var(--ncm-gold, #C67D1A)', fontWeight: '600', marginBottom: '5px' } }, t('kpiHitFormulaEq')),
+				react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--dsw-alias-label-tertiary)' } }, t('kpiHitFormulaDesc'))
+			) : null,
+			react.createElement('div', { style: Object.assign({}, S.kpiVal, { color: 'var(--ncm-gold, #C67D1A)' }) }, avgHitRate.toFixed(2) + '%'),
 			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiHitSubIn'), { n: fmtTok(totIn) }) + (totReas > 0 ? fmtTpl(t('kpiHitSubReas'), { n: fmtTok(totReas) }) : ''))
 		),
-		react.createElement('div', { style: S.kpiCard },
+		react.createElement('div', { className: 'ncm-kpi-card', style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t('kpiActive')),
 			react.createElement('div', { style: S.kpiVal }, fmtTpl(t('kpiDaysVal'), { n: activeDaysCount })),
 			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiPeakSub'), { date: peakDay.date, val: fmtMetric(peakDay.val, metric) }))
 		),
-		react.createElement('div', { style: S.kpiCard },
+		react.createElement('div', { className: 'ncm-kpi-card', style: S.kpiCard },
 			react.createElement('div', { style: S.kpiLabel }, t('kpiScope')),
-			react.createElement('div', { style: S.kpiVal }, fmtTpl(t('kpiMainAlbumVal'), { n: meta.mainSessionCount })),
-			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiScopeSub'), { total: meta.attributedSessions, sub: meta.subagentSessionCount }))
+			react.createElement('div', { style: S.kpiVal }, fmtTpl(t('kpiMainAlbumVal'), { n: scopeMainCount })),
+			react.createElement('div', { style: S.kpiSub }, fmtTpl(t('kpiScopeSub'), { total: scopeTotalCount, sub: scopeSubCount }))
 		)
 	);
 
@@ -929,11 +1181,28 @@ function NetEaseStatsSectionInner(props) {
 				var pCR = Math.round((g.cacheRead / sumParts) * 100);
 				var pOut = Math.max(0, 100 - pUnc - pCR);
 				var isPicked = selModel === g.key;
+				var isRowHover = hoverModel === g.key;
 				return react.createElement('div', {
 					key: g.key,
+					onMouseEnter: function () { setHoverModel(g.key); },
+					onMouseLeave: function () { setHoverModel(''); },
 					onClick: function () { setSelModel(isPicked ? '' : g.key); },
-					style: { padding: '7px 8px', margin: '0 -8px 4px', borderRadius: '8px', cursor: 'pointer', background: isPicked ? 'rgba(236,65,65,0.08)' : 'transparent' }
+					className: 'ncm-model-row', style: { position: 'relative', padding: '7px 8px', margin: '0 -8px 4px', borderRadius: '8px', cursor: 'pointer', background: isPicked ? 'rgba(236,65,65,0.08)' : (isRowHover ? 'var(--dsw-alias-bg-layer-2)' : 'transparent'), transition: 'background 0.14s ease' }
 				},
+					isRowHover ? react.createElement('div', {
+						className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, { right: '8px', bottom: 'calc(100% + 6px)' })
+					},
+						react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px', display: 'flex', justifyContent: 'space-between', gap: '10px' } },
+							react.createElement('span', null, g.key),
+							react.createElement('span', { style: { color: '#EC4141' } }, fmtMetric(g.val, metric))
+						),
+						react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--ncm-gold, #C67D1A)', fontWeight: '600', marginBottom: '2px' } },
+							fmtTpl(t('hoverBreakdownSub'), { unc: fmtTok(g.uncached), cr: fmtTok(g.cacheRead), out: fmtTok(g.output) })
+						),
+						react.createElement('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } },
+							fmtTpl(t('hoverSharePlays'), { share: g.share, req: fmtInt(g.requests) }) + ' · ' + g.hitRate + '%'
+						)
+					) : null,
 					react.createElement('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', marginBottom: '5px', fontSize: '12.5px' } },
 						react.createElement('strong', { style: { color: isPicked ? '#EC4141' : 'var(--dsw-alias-label-primary)' } }, g.key),
 						react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '10px', fontVariantNumeric: 'tabular-nums', fontSize: '12px', color: 'var(--dsw-alias-label-tertiary)' } },
@@ -946,9 +1215,9 @@ function NetEaseStatsSectionInner(props) {
 					),
 					react.createElement('div', { style: { height: '6px', borderRadius: '99px', background: 'var(--dsw-alias-bg-layer-3, #EFEFF2)', overflow: 'hidden' } },
 						react.createElement('div', { style: { height: '100%', width: barPct + '%', display: 'flex', borderRadius: '99px', overflow: 'hidden' } },
-							pUnc > 0 ? react.createElement('div', { style: { width: pUnc + '%', background: '#EC4141' } }) : null,
-							pCR > 0 ? react.createElement('div', { style: { width: pCR + '%', background: '#3B8B88' } }) : null,
-							pOut > 0 ? react.createElement('div', { style: { width: pOut + '%', background: '#E8833A' } }) : null
+							pUnc > 0 ? react.createElement('div', { style: { width: pUnc + '%', background: 'var(--ncm-chart-uncached, #8B1A2B)' } }) : null,
+							pCR > 0 ? react.createElement('div', { style: { width: pCR + '%', background: 'var(--ncm-chart-cache, #E03A3A)' } }) : null,
+							pOut > 0 ? react.createElement('div', { style: { width: pOut + '%', background: 'var(--ncm-chart-output, #B56A10)' } }) : null
 						)
 					)
 				);
@@ -966,33 +1235,51 @@ function NetEaseStatsSectionInner(props) {
 		}, fmtTpl(t('updateHintBanner'), { ver: upd.latestVersion }))
 		: null;
 
-	var hData = (data && data.hourly) || { tokens: new Array(24).fill(0), requests: new Array(24).fill(0), peakHour: -1, nightSharePct: 0 };
-	var hTokens = Array.isArray(hData.tokens) && hData.tokens.length === 24 ? hData.tokens : new Array(24).fill(0);
-	var hReqs = Array.isArray(hData.requests) && hData.requests.length === 24 ? hData.requests : new Array(24).fill(0);
-	var hMax = 1;
-	for (var hmi = 0; hmi < 24; hmi++) if (hTokens[hmi] > hMax) hMax = hTokens[hmi];
-	var hourlyCard = react.createElement('div', { style: S.cardBox },
+	var hMax = Math.max(1, hPeakVal);
+	var hoveredHItem = (hoverHour >= 0 && hoverHour < 24) ? hBuckets[hoverHour] : null;
+	var hoveredHShare = (hoveredHItem && hTotalVal > 0) ? (Math.round((hoveredHItem.val / hTotalVal) * 1000) / 10) : 0;
+	var hourlyCard = react.createElement('div', { style: Object.assign({}, S.cardBox, { position: 'relative' }) },
 		react.createElement('div', { style: S.cardHead },
-			react.createElement('h3', { style: S.cardTitle }, t('secHourly')),
+			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '7px' } }, react.createElement(EqBarsSvg, { size: 14 }), react.createElement('h3', { style: S.cardTitle }, t('secHourly'))),
 			react.createElement('div', { style: { display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
-				hData.peakHour >= 0 ? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.12)', color: '#EC4141', fontSize: '11.5px', fontWeight: '600' } }, fmtTpl(t('peakHourBadge'), { h: String(hData.peakHour).padStart(2, '0') })) : null,
-				hData.nightSharePct > 0 ? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-secondary)', fontSize: '11.5px' } }, fmtTpl(t('nightShareBadge'), { p: hData.nightSharePct })) : null
+				hPeakHour >= 0 ? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.12)', color: '#EC4141', fontSize: '11.5px', fontWeight: '600' } }, fmtTpl(t('peakHourBadge'), { h: String(hPeakHour).padStart(2, '0') })) : null,
+				hNightSharePct > 0 ? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'var(--dsw-alias-bg-layer-2)', color: 'var(--dsw-alias-label-secondary)', fontSize: '11.5px' } }, fmtTpl(t('nightShareBadge'), { p: hNightSharePct })) : null
 			)
 		),
 		react.createElement('p', { style: S.cardSub }, t('secHourlyHint')),
-		react.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(24, minmax(0, 1fr))', gap: '4px', alignItems: 'end', height: '92px', paddingTop: '6px' } },
-			hTokens.map(function (val, h) {
+		hoveredHItem ? react.createElement('div', {
+			className: 'ncm-hover-tip', style: Object.assign({}, S.hoverTip, hoverHour >= 12 ? { left: '16px', top: '44px' } : { right: '16px', top: '44px' })
+		},
+			react.createElement('div', { style: { fontWeight: '700', marginBottom: '4px', display: 'flex', justifyContent: 'space-between', gap: '12px' } },
+				react.createElement('span', null, String(hoveredHItem.hour).padStart(2, '0') + ':00 – ' + String(hoveredHItem.hour).padStart(2, '0') + ':59'),
+				react.createElement('span', { style: { color: '#EC4141' } }, fmtMetric(hoveredHItem.val, metric))
+			),
+			hasHourlySlices ? react.createElement('div', { style: { fontSize: '11.5px', color: 'var(--ncm-gold, #C67D1A)', fontWeight: '600', marginBottom: '2px' } },
+				fmtTpl(t('hoverBreakdownSub'), { unc: fmtTok(hoveredHItem.uncached), cr: fmtTok(hoveredHItem.cacheRead), out: fmtTok(hoveredHItem.output) })
+			) : null,
+			react.createElement('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } },
+				fmtTpl(t('hoverSharePlays'), { share: hoveredHShare, req: fmtInt(hoveredHItem.requests) })
+			)
+		) : null,
+		react.createElement('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(24, minmax(0, 1fr))', gap: '4px', paddingTop: '6px' } },
+			hBuckets.map(function (hb) {
+				var h = hb.hour;
+				var val = hb.val;
 				var pctH = val > 0 ? Math.max(8, Math.round((val / hMax) * 100)) : 4;
-				var isPeak = h === hData.peakHour && val > 0;
+				var isPeak = h === hPeakHour && val > 0;
+				var isHov = h === hoverHour;
 				var isNight = h >= 22 || h <= 4;
-				var barBg = isPeak ? '#EC4141' : (val > 0 ? (isNight ? 'rgba(236,65,65,0.52)' : 'rgba(236,65,65,0.32)') : 'var(--dsw-alias-bg-layer-3, #ECECEF)');
+				var barBg = (isPeak || isHov) ? '#EC4141' : (val > 0 ? (isNight ? 'rgba(236,65,65,0.52)' : 'rgba(236,65,65,0.32)') : 'var(--dsw-alias-bg-layer-3, #ECECEF)');
 				return react.createElement('div', {
 					key: h,
-					title: fmtTpl(t('hourlyTooltip'), { h: String(h).padStart(2, '0'), tok: fmtTok(val), req: fmtInt(hReqs[h]) }),
-					style: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'flex-end', height: '100%', gap: '4px' }
+					onMouseEnter: function () { setHoverHour(h); },
+					onMouseLeave: function () { setHoverHour(-1); },
+					style: { display: 'flex', flexDirection: 'column', alignItems: 'center', cursor: 'pointer' }
 				},
-					react.createElement('div', { style: { width: '100%', height: pctH + '%', minHeight: '3px', borderRadius: '4px 4px 1px 1px', background: barBg, transition: 'height 0.2s ease' } }),
-					react.createElement('span', { style: { fontSize: '9.5px', color: isPeak ? '#EC4141' : 'var(--dsw-alias-label-tertiary)', fontWeight: isPeak ? '700' : '400', fontVariantNumeric: 'tabular-nums' } }, (h % 3 === 0 || isPeak) ? String(h).padStart(2, '0') : '')
+					react.createElement('div', { style: { width: '100%', height: '68px', display: 'flex', alignItems: 'flex-end' } },
+						react.createElement('div', { className: isPeak ? 'ncm-peak-bar' : '', style: { width: '100%', height: pctH + '%', minHeight: '3px', borderRadius: '4px 4px 1px 1px', background: barBg, transition: 'height 0.22s cubic-bezier(0.22, 1, 0.36, 1), background 0.14s ease, transform 0.14s ease', transform: isHov ? 'scaleY(1.04)' : 'none', transformOrigin: 'bottom center' } })
+					),
+					react.createElement('span', { style: { height: '16px', lineHeight: '16px', marginTop: '4px', fontSize: '9.5px', color: (isPeak || isHov) ? '#EC4141' : 'var(--dsw-alias-label-tertiary)', fontWeight: (isPeak || isHov) ? '700' : '400', fontVariantNumeric: 'tabular-nums' } }, (h % 3 === 0 || isPeak || isHov) ? String(h).padStart(2, '0') : ' ')
 				);
 			})
 		)
@@ -1010,11 +1297,10 @@ function NetEaseStatsSectionInner(props) {
 			upd && upd.hasUpdate
 				? react.createElement('span', { style: { padding: '2px 8px', borderRadius: '999px', background: 'rgba(236,65,65,0.16)', color: '#EC4141', fontWeight: '600' } }, t('newVersionLabel') + ' v' + upd.latestVersion)
 				: (upd && upd.enabled !== false && !upd.error
-					? react.createElement('span', { style: { color: '#22A06B' } }, '✓ ' + t('latestLabel'))
+					? react.createElement('span', { style: { color: 'var(--ncm-gold, #C67D1A)' } }, '✓ ' + t('latestLabel'))
 					: null)
 		),
 		react.createElement('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px' } },
-			react.createElement('button', { style: S.btn, disabled: updBusy, onClick: function () { runUpdateCheck(true); } }, updBusy ? t('checkingUpdate') : t('checkUpdateNow')),
 			react.createElement('button', { style: S.btn, onClick: function () { downloadDiagLog(err); } }, t('exportDiag'))
 		)
 	);
@@ -1053,13 +1339,6 @@ function apply(ctx) {
 		tag.textContent = NCM_GLOBAL_CSS;
 		document.head.appendChild(tag);
 
-		var bar = null;
-		if (document.body) {
-			bar = document.createElement('div');
-			bar.className = 'ncm-top-accent-bar';
-			bar.setAttribute('data-plugin', PLUGIN_ID);
-			document.body.appendChild(bar);
-		}
 		syncSaveTokenStrip(computeShouldHideSaveToken(sharedPayload && sharedPayload.config));
 		syncOfficialContextPill(computeShouldHideOfficialCtx(sharedPayload && sharedPayload.config));
 		var unmountEqDock = mountEqDock();
@@ -1075,7 +1354,6 @@ function apply(ctx) {
 			syncOfficialContextPill(false);
 			syncStreamingState(false);
 			tag.remove();
-			if (bar) bar.remove();
 		};
 	}, PLUGIN_ID + ': global css & top bar');
 
