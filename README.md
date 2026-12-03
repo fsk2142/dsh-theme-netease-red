@@ -40,7 +40,7 @@ dsh web
 > **为什么推荐 npm 安装**：只有通过 npm 包名安装（插件详情页「代码来源」显示为 `dsh-theme-netease-red@x.y.z`），DSH 插件管理器才支持在「版本」区域点击 **重新检查 → 更新** 一键自动更新到最新版。之前通过 `.tgz` 直链或本地文件安装的老用户，建议先卸载旧版，再输入 `dsh-theme-netease-red` 重装一次即可切入自动更新通道。
 
 ### 方式二：GitHub Release 离线包（备用，需手动更新）
-如果无法访问 npm，也可粘贴 Release `.tgz` 直链或选择本地 `dsh-theme-netease-red-0.1.22.tgz` 安装：
+如果无法访问 npm，也可粘贴 Release `.tgz` 直链或选择本地 `dsh-theme-netease-red-0.1.23.tgz` 安装：
 
 ```text
 https://github.com/fsk2142/dsh-theme-netease-red/releases/latest/download/dsh-theme-netease-red.tgz

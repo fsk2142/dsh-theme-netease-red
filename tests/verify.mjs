@@ -22,7 +22,7 @@ const readme = readFileSync(join(root, 'README.md'), 'utf8');
 
 // 基础与约束检查：禁止擅自修改 version
 assert.equal(pkg.name, 'dsh-theme-netease-red');
-assert.equal(pkg.version, '0.1.22', 'package.json version 应为 0.1.22');
+assert.equal(pkg.version, '0.1.23', 'package.json version 应为 0.1.23');
 assert.ok(existsSync(join(root, 'lib/index.js')));
 assert.ok(existsSync(join(root, 'lib/client.js')));
 assert.ok(existsSync(join(root, 'icon.svg')), '应包含插件图标 icon.svg');
@@ -1688,7 +1688,7 @@ assert.ok(!existsSync(join(root, 'dsh-theme-netease-red-0.1.16.tgz')), '根目�
 {
 	assert.ok(Array.isArray(res1.json.hourlySlices) && res1.json.hourlySlices.length > 0, 'v0.1.22: /stats 必须返回 hourlySlices 以支持按时间窗/日期/模型联动刷新 24h 昼夜律动');
 	assert.ok(Array.isArray(res1.json.sessionScopes) && res1.json.sessionScopes.length > 0, 'v0.1.22: /stats 必须返回 sessionScopes 以支持专辑收录范围随筛选联动');
-	assert.ok(clientCode.includes('ncmHourlyAreaGrad') && clientCode.includes('tabTrend7') && clientCode.includes('tabTrend30'), 'v0.1.22: 24h 昼夜律动应渲染平滑曲线图，每日律动应支持近7日/近30日音浪切换');
+	assert.ok(clientCode.includes('ncmHourlyAreaGrad') && clientCode.includes('tabTrend15'), 'v0.1.22: 24h 昼夜律动应渲染平滑曲线图，每日律动应支持15日可滑动音浪切换');
 	assert.ok(clientCode.includes('repeat(2, minmax(0, 1fr))'), 'v0.1.22: KPI 卡片应采用 2x2 均衡四宫格排版');
 	assert.ok(clientCode.includes('kpiFormulaTitle') && clientCode.includes('hoverBreakdownSub'), 'v0.1.22: 必须包含船板同款鼠标悬停公式与构成浮卡');
 	assert.ok(clientCode.includes('hoveredRectEl') && clientCode.includes("overflow: 'visible'"), 'v0.1.22: 热力图悬停方块必须放大突出并置顶渲染');
